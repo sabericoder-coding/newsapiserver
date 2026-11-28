@@ -1,0 +1,81 @@
+
+name: Create Country News Cache Table
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  create-cache-table:
+    runs-on: ubuntu-latest
+    container:
+      image: postgres:18
+    timeout-minutes: 5
+
+    steps:
+      - name: Create and verify country news cache table
+        env:
+          DB_URL: ${{ secrets.RENDER_DATABASE_URL }}
+          PGSSLMODE: require
+        run: |
+          set -euo pipefail
+
+          if [ -z "$DB_URL" ]; then
+            echo "Missing RENDER_DATABASE_URL secret"
+            exit 1
+          fi
+
+          echo "Creating country_news_cache table..."
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          BEGIN;
+
+          CREATE TABLE IF NOT EXISTS public.country_news_cache (
+            country_code varchar(2) PRIMARY KEY,
+            country_name varchar(100) NOT NULL,
+            articles jsonb NOT NULL DEFAULT '[]'::jsonb,
+            fetched_at timestamptz,
+            next_refresh_at timestamptz NOT NULL DEFAULT now(),
+            last_attempt_at timestamptz,
+            refresh_locked_until timestamptz,
+            refresh_lock_token uuid,
+            last_error text,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now()
+          );
+
+          CREATE INDEX IF NOT EXISTS country_news_cache_next_refresh_idx
+            ON public.country_news_cache (next_refresh_at);
+
+          CREATE INDEX IF NOT EXISTS country_news_cache_locked_until_idx
+            ON public.country_news_cache (refresh_locked_until);
+
+          COMMIT;
+          SQL
+
+          echo "Verifying country_news_cache columns..."
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -P pager=off -c "
+            SELECT
+              column_name,
+              data_type,
+              is_nullable
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'country_news_cache'
+            ORDER BY ordinal_position;
+          "
+
+          echo "Verifying indexes..."
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -P pager=off -c "
+            SELECT indexname, indexdef
+            FROM pg_indexes
+            WHERE schemaname = 'public'
+              AND tablename = 'country_news_cache'
+            ORDER BY indexname;
+          "
+
+          echo "Country news cache table creation and verification completed."
