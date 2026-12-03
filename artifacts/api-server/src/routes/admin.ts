@@ -1,3 +1,4 @@
+
 import { Router, type IRouter, type RequestHandler } from "express";
 import type { SourceProfile } from "../config/source-config";
 import { and, desc, eq, ilike, or } from "drizzle-orm";
@@ -8,15 +9,12 @@ import {
   requireAdminSession,
   loginRateLimit,
 } from "../lib/admin-auth";
-
-
 import {
   deleteCommunityReportImage,
   getCommunityReportImageFileId,
   saveSourceProfile,
-  getSourceProfile,
+  getSourceProfileByFileId,
 } from "../lib/appwrite-storage";
-
 
 const router: IRouter = Router();
 
@@ -31,6 +29,7 @@ const requireSameOrigin: RequestHandler = (req, res, next) => {
 
   try {
     const originUrl = new URL(origin);
+
     if (originUrl.host !== host) {
       res.status(403).json({ error: "Origin verification failed." });
       return;
@@ -43,75 +42,93 @@ const requireSameOrigin: RequestHandler = (req, res, next) => {
   next();
 };
 
-router.post("/admin/login", requireSameOrigin, loginRateLimit, adminLoginHandler);
-router.post("/admin/logout", requireSameOrigin, adminLogoutHandler);
+router.post(
+  "/admin/login",
+  requireSameOrigin,
+  loginRateLimit,
+  adminLoginHandler,
+);
+
+router.post(
+  "/admin/logout",
+  requireSameOrigin,
+  adminLogoutHandler,
+);
 
 router.get("/admin/session", requireAdminSession, (_req, res) => {
   res.json({ authenticated: true });
 });
 
-router.get("/admin/reports", requireAdminSession, async (req, res): Promise<void> => {
-  const status =
-    typeof req.query.status === "string" ? req.query.status : "pending";
-  const search =
-    typeof req.query.search === "string" ? req.query.search.trim() : "";
-  const countryCode =
-    typeof req.query.countryCode === "string"
-      ? req.query.countryCode.trim().toUpperCase()
-      : "";
+router.get(
+  "/admin/reports",
+  requireAdminSession,
+  async (req, res): Promise<void> => {
+    const status =
+      typeof req.query.status === "string" ? req.query.status : "pending";
 
-  if (!["pending", "approved", "rejected", "all"].includes(status)) {
-    res.status(400).json({ error: "Invalid report status." });
-    return;
-  }
+    const search =
+      typeof req.query.search === "string" ? req.query.search.trim() : "";
 
-  if (search.length > 200 || countryCode.length > 2) {
-    res.status(400).json({ error: "Invalid search filters." });
-    return;
-  }
+    const countryCode =
+      typeof req.query.countryCode === "string"
+        ? req.query.countryCode.trim().toUpperCase()
+        : "";
 
-  try {
-    const conditions = [];
-
-    if (status !== "all") {
-      conditions.push(
-        eq(
-          communityReportsTable.status,
-          status as "pending" | "approved" | "rejected",
-        ),
-      );
+    if (!["pending", "approved", "rejected", "all"].includes(status)) {
+      res.status(400).json({ error: "Invalid report status." });
+      return;
     }
 
-    if (countryCode) {
-      conditions.push(eq(communityReportsTable.countryCode, countryCode));
+    if (search.length > 200 || countryCode.length > 2) {
+      res.status(400).json({ error: "Invalid search filters." });
+      return;
     }
 
-    if (search) {
-      const pattern = `%${search.replace(/[%_\\]/g, "\\$&")}%`;
-      conditions.push(
-        or(
-          ilike(communityReportsTable.headline, pattern),
-          ilike(communityReportsTable.countryName, pattern),
-          ilike(communityReportsTable.authorName, pattern),
-          ilike(communityReportsTable.body, pattern),
-        )!,
-      );
+    try {
+      const conditions = [];
+
+      if (status !== "all") {
+        conditions.push(
+          eq(
+            communityReportsTable.status,
+            status as "pending" | "approved" | "rejected",
+          ),
+        );
+      }
+
+      if (countryCode) {
+        conditions.push(
+          eq(communityReportsTable.countryCode, countryCode),
+        );
+      }
+
+      if (search) {
+        const pattern = `%${search.replace(/[%_\\]/g, "\\$&")}%`;
+
+        conditions.push(
+          or(
+            ilike(communityReportsTable.headline, pattern),
+            ilike(communityReportsTable.countryName, pattern),
+            ilike(communityReportsTable.authorName, pattern),
+            ilike(communityReportsTable.body, pattern),
+          )!,
+        );
+      }
+
+      const reports = await db
+        .select()
+        .from(communityReportsTable)
+        .where(conditions.length ? and(...conditions) : undefined)
+        .orderBy(desc(communityReportsTable.createdAt))
+        .limit(200);
+
+      res.json(reports);
+    } catch (error) {
+      req.log.error({ err: error }, "Failed to load dashboard reports");
+      res.status(500).json({ error: "Could not load reports." });
     }
-
-    const reports = await db
-      .select()
-      .from(communityReportsTable)
-      .where(conditions.length ? and(...conditions) : undefined)
-      .orderBy(desc(communityReportsTable.createdAt))
-      .limit(200);
-
-    res.json(reports);
-  } catch (error) {
-    req.log.error({ err: error }, "Failed to load dashboard reports");
-    res.status(500).json({ error: "Could not load reports." });
-  }
-});
-
+  },
+);
 
 router.delete(
   "/admin/reports/:id/image",
@@ -122,7 +139,9 @@ router.delete(
 
     if (
       typeof id !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        id,
+      )
     ) {
       res.status(400).json({ error: "Invalid report ID." });
       return;
@@ -172,13 +191,12 @@ router.delete(
       res.json({ message: "Report image deleted." });
     } catch (error) {
       req.log.error({ err: error }, "Failed to delete community report image");
-      res.status(500).json({ error: "Could not delete the report image." });
+      res.status(500).json({
+        error: "Could not delete the report image.",
+      });
     }
   },
 );
-
-
-
 
 router.patch(
   "/admin/reports/:id",
@@ -187,6 +205,7 @@ router.patch(
   async (req, res): Promise<void> => {
     const id = req.params.id;
     const status = req.body?.status;
+
     const reviewerNote =
       typeof req.body?.reviewerNote === "string"
         ? req.body.reviewerNote.trim()
@@ -194,7 +213,9 @@ router.patch(
 
     if (
       typeof id !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        id,
+      )
     ) {
       res.status(400).json({ error: "Invalid report ID." });
       return;
@@ -291,15 +312,22 @@ router.post(
 
     let fileId: string | null = null;
     let fileName: string | null = null;
+    let stage = "upload";
 
     try {
       const saved = await saveSourceProfile(sourceId, profile);
+
       fileId = saved.fileId;
       fileName = saved.fileName;
 
-      const loaded = await getSourceProfile(sourceId);
+      stage = "download-by-file-id";
+
+      const loaded = await getSourceProfileByFileId(
+        sourceId,
+        saved.fileId,
+      );
+
       const matches =
-        loaded !== null &&
         JSON.stringify(loaded) === JSON.stringify(profile);
 
       res.status(matches ? 200 : 500).json({
@@ -307,15 +335,19 @@ router.post(
         sourceId,
         fileId,
         fileName,
-        loadedProfileFound: loaded !== null,
+        loadedProfileFound: true,
         profilesMatch: matches,
       });
     } catch (error) {
-      req.log.error({ err: error }, "Source profile storage test failed");
+      req.log.error(
+        { err: error, stage, fileId, fileName },
+        "Source profile storage test failed",
+      );
 
       res.status(500).json({
         success: false,
         error: "Source profile storage test failed.",
+        stage,
         fileId,
         fileName,
       });

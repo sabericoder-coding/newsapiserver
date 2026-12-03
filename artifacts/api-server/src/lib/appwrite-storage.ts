@@ -266,6 +266,74 @@ export async function saveSourceProfile(
   };
 }
 
+
+
+
+/**
+ * Downloads and validates a source profile using its exact Appwrite file ID.
+ *
+ * This bypasses listFiles() so storage downloads can be tested independently
+ * of file-list queries.
+ */
+export async function getSourceProfileByFileId(
+  sourceId: string,
+  fileId: string,
+): Promise<SourceProfile> {
+  const normalizedSourceId = validateSourceId(sourceId);
+
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,35}$/.test(fileId)) {
+    throw new Error("Invalid Appwrite source profile file ID.");
+  }
+
+  const config = getAppwriteConfig();
+
+  const fileContent = await config.storage.getFileDownload({
+    bucketId: config.bucketId,
+    fileId,
+  });
+
+  const jsonText = Buffer.from(fileContent).toString("utf8");
+
+  let document: unknown;
+
+  try {
+    document = JSON.parse(jsonText);
+  } catch {
+    throw new Error("Downloaded source profile is not valid JSON.");
+  }
+
+  if (
+    typeof document !== "object" ||
+    document === null ||
+    Array.isArray(document)
+  ) {
+    throw new Error(
+      "Downloaded source profile has an invalid document structure.",
+    );
+  }
+
+  const record = document as Record<string, unknown>;
+
+  if (record.sourceId !== normalizedSourceId) {
+    throw new Error(
+      "Downloaded source profile has a mismatched source ID.",
+    );
+  }
+
+  const profile = validateSourceProfile(
+    record.profile,
+    normalizedSourceId,
+  );
+
+  if (profile.status !== "validated") {
+    throw new Error("Downloaded source profile is not validated.");
+  }
+
+  return profile;
+}
+
+
+
 /**
  * Loads the newest valid saved profile for a source.
  *
