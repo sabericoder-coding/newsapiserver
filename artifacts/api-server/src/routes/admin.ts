@@ -339,6 +339,11 @@ router.post(
         profilesMatch: matches,
       });
     } catch (error) {
+      const diagnostic =
+        error instanceof Error
+          ? `${error.name}: ${error.message}`
+          : String(error);
+
       req.log.error(
         { err: error, stage, fileId, fileName },
         "Source profile storage test failed",
@@ -348,6 +353,7 @@ router.post(
         success: false,
         error: "Source profile storage test failed.",
         stage,
+        diagnostic,
         fileId,
         fileName,
       });
