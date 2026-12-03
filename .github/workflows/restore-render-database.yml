@@ -1,0 +1,118 @@
+name: Restore Country Pulse PostgreSQL Backup
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_restore:
+        description: Type RESTORE to confirm restoration into the new database
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Require explicit confirmation
+        env:
+          CONFIRM_RESTORE: ${{ inputs.confirm_restore }}
+        run: |
+          if [ "$CONFIRM_RESTORE" != "RESTORE" ]; then
+            echo "Confirmation must be exactly RESTORE."
+            exit 1
+          fi
+
+      - name: Verify required secrets
+        env:
+          DB_URL: ${{ secrets.RENDER_RESTORE_DATABASE_URL }}
+          ENCRYPTION_PASSWORD: ${{ secrets.BACKUP_ENCRYPTION_PASSWORD }}
+        run: |
+          test -n "$DB_URL" || {
+            echo "Missing RENDER_RESTORE_DATABASE_URL secret"
+            exit 1
+          }
+          test -n "$ENCRYPTION_PASSWORD" || {
+            echo "Missing BACKUP_ENCRYPTION_PASSWORD secret"
+            exit 1
+          }
+
+      - name: Download selected backup artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 15407444876
+          run-id: 46484986066
+          repository: sabericoder-coding/newsapiserver
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: backup
+
+      - name: Verify downloaded backup files
+        run: |
+          test -s backup/country-pulse.dump.gpg || {
+            echo "Encrypted database backup is missing."
+            exit 1
+          }
+          test -s backup/restore-contents.txt || {
+            echo "Restore contents file is missing."
+            exit 1
+          }
+          echo "Backup files are present."
+
+      - name: Check target database and restore
+        env:
+          DB_URL: ${{ secrets.RENDER_RESTORE_DATABASE_URL }}
+          ENCRYPTION_PASSWORD: ${{ secrets.BACKUP_ENCRYPTION_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          docker run --rm \
+            -e DB_URL \
+            -e ENCRYPTION_PASSWORD \
+            -e PGSSLMODE=require \
+            -v "$GITHUB_WORKSPACE/backup:/backup" \
+            postgres:18 bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends gnupg
+              rm -rf /var/lib/apt/lists/*
+
+              echo "Checking that the target database is empty..."
+
+              OBJECT_COUNT=$(psql "$DB_URL" -Atqc "
+                SELECT count(*)
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = '\''public'\''
+                  AND c.relkind IN ('\''r'\'','\''p'\'','\''v'\'','\''m'\'','\''S'\'','\''f'\'');
+              ")
+
+              if [ "$OBJECT_COUNT" != "0" ]; then
+                echo "Target database is not empty. Restore cancelled."
+                exit 1
+              fi
+
+              echo "Decrypting backup..."
+
+              gpg --batch \
+                --pinentry-mode loopback \
+                --passphrase "$ENCRYPTION_PASSWORD" \
+                --decrypt \
+                --output /backup/country-pulse.dump \
+                /backup/country-pulse.dump.gpg
+
+              echo "Validating PostgreSQL backup..."
+              pg_restore --list /backup/country-pulse.dump > /dev/null
+
+              echo "Restoring database..."
+              pg_restore \
+                --no-owner \
+                --no-acl \
+                --exit-on-error \
+                --verbose \
+                --dbname "$DB_URL" \
+                /backup/country-pulse.dump
+
+              echo "Database restore completed."
+            '
