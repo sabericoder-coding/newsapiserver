@@ -1,3 +1,4 @@
+
 name: Restore Country Pulse PostgreSQL Backup
 
 on:
@@ -35,6 +36,7 @@ jobs:
             echo "Missing RENDER_RESTORE_DATABASE_URL secret"
             exit 1
           }
+
           test -n "$ENCRYPTION_PASSWORD" || {
             echo "Missing BACKUP_ENCRYPTION_PASSWORD secret"
             exit 1
@@ -51,15 +53,24 @@ jobs:
 
       - name: Verify downloaded backup files
         run: |
-          test -s backup/country-pulse.dump.gpg || {
+          set -euo pipefail
+
+          BACKUP_DIR="backup/country-pulse-postgres-backup-46484986066"
+
+          test -s "$BACKUP_DIR/country-pulse.dump.gpg" || {
             echo "Encrypted database backup is missing."
+            find backup -maxdepth 3 -type f
             exit 1
           }
-          test -s backup/restore-contents.txt || {
+
+          test -s "$BACKUP_DIR/restore-contents.txt" || {
             echo "Restore contents file is missing."
+            find backup -maxdepth 3 -type f
             exit 1
           }
+
           echo "Backup files are present."
+          cat "$BACKUP_DIR/restore-contents.txt"
 
       - name: Check target database and restore
         env:
@@ -77,6 +88,8 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends gnupg
               rm -rf /var/lib/apt/lists/*
+
+              BACKUP_DIR="/backup/country-pulse-postgres-backup-46484986066"
 
               echo "Checking that the target database is empty..."
 
@@ -99,20 +112,21 @@ jobs:
                 --pinentry-mode loopback \
                 --passphrase "$ENCRYPTION_PASSWORD" \
                 --decrypt \
-                --output /backup/country-pulse.dump \
-                /backup/country-pulse.dump.gpg
+                --output "$BACKUP_DIR/country-pulse.dump" \
+                "$BACKUP_DIR/country-pulse.dump.gpg"
 
               echo "Validating PostgreSQL backup..."
-              pg_restore --list /backup/country-pulse.dump > /dev/null
+              pg_restore --list "$BACKUP_DIR/country-pulse.dump" > /dev/null
 
               echo "Restoring database..."
+
               pg_restore \
                 --no-owner \
                 --no-acl \
                 --exit-on-error \
                 --verbose \
                 --dbname "$DB_URL" \
-                /backup/country-pulse.dump
+                "$BACKUP_DIR/country-pulse.dump"
 
               echo "Database restore completed."
             '
