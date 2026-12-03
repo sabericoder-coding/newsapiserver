@@ -1,7 +1,17 @@
 
 import { randomUUID } from "node:crypto";
-import { Client, Permission, Role, Storage } from "node-appwrite";
+import {
+  Client,
+  Permission,
+  Query,
+  Role,
+  Storage,
+} from "node-appwrite";
 import { InputFile } from "node-appwrite/file";
+import {
+  SourceProfile,
+  validateSourceProfile,
+} from "../config/source-config";
 
 interface AppwriteConfig {
   endpoint: string;
@@ -14,6 +24,9 @@ interface UploadedCommunityImage {
   fileId: string;
   url: string;
 }
+
+const SOURCE_PROFILE_PREFIX = "source-profile-";
+const SOURCE_PROFILE_PAGE_SIZE = 100;
 
 function getAppwriteConfig(): AppwriteConfig {
   const endpoint = process.env.APPWRITE_ENDPOINT?.trim();
@@ -37,7 +50,8 @@ function getAppwriteConfig(): AppwriteConfig {
 
   if (
     !["http:", "https:"].includes(parsedEndpoint.protocol) ||
-    (process.env.NODE_ENV === "production" && parsedEndpoint.protocol !== "https:") ||
+    (process.env.NODE_ENV === "production" &&
+      parsedEndpoint.protocol !== "https:") ||
     parsedEndpoint.username ||
     parsedEndpoint.password ||
     parsedEndpoint.search ||
@@ -57,6 +71,32 @@ function getAppwriteConfig(): AppwriteConfig {
     bucketId,
     storage: new Storage(client),
   };
+}
+
+function validateSourceId(sourceId: string): string {
+  const normalized = sourceId.trim();
+
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(normalized)) {
+    throw new Error("Invalid news source ID.");
+  }
+
+  return normalized;
+}
+
+function getSourceProfileFilePrefix(sourceId: string): string {
+  return `${SOURCE_PROFILE_PREFIX}${sourceId}-`;
+}
+
+function getProfileTimestamp(fileName: string): number {
+  const match = fileName.match(/-(\d+)\.json$/);
+
+  if (!match) {
+    return 0;
+  }
+
+  const timestamp = Number(match[1]);
+
+  return Number.isSafeInteger(timestamp) ? timestamp : 0;
 }
 
 function getImageExtension(contentType: string): string {
@@ -172,4 +212,153 @@ export function getCommunityReportImageFileId(
   }
 
   return fileId;
+}
+
+/**
+ * Saves a validated source profile as a new private JSON file.
+ *
+ * Previous versions are intentionally retained so a newer profile
+ * can never overwrite the last working version.
+ */
+export async function saveSourceProfile(
+  sourceId: string,
+  profile: SourceProfile,
+): Promise<{ fileId: string; fileName: string }> {
+  const normalizedSourceId = validateSourceId(sourceId);
+
+  const validatedProfile = validateSourceProfile(
+    profile,
+    normalizedSourceId,
+  );
+
+  if (validatedProfile.status !== "validated") {
+    throw new Error(
+      `Only validated profiles can be saved for source ${normalizedSourceId}.`,
+    );
+  }
+
+  const config = getAppwriteConfig();
+  const timestamp = Date.now();
+  const fileId = randomUUID();
+  const fileName =
+    `${getSourceProfileFilePrefix(normalizedSourceId)}` +
+    `${timestamp}.json`;
+
+  const document = {
+    sourceId: normalizedSourceId,
+    profile: validatedProfile,
+  };
+
+  const buffer = Buffer.from(
+    JSON.stringify(document, null, 2),
+    "utf8",
+  );
+
+  await config.storage.createFile({
+    bucketId: config.bucketId,
+    fileId,
+    file: InputFile.fromBuffer(buffer, fileName),
+  });
+
+  return {
+    fileId,
+    fileName,
+  };
+}
+
+/**
+ * Loads the newest valid saved profile for a source.
+ *
+ * If a newer file is malformed or cannot be downloaded,
+ * older versions are tried before returning null.
+ */
+export async function getSourceProfile(
+  sourceId: string,
+): Promise<SourceProfile | null> {
+  const normalizedSourceId = validateSourceId(sourceId);
+  const config = getAppwriteConfig();
+  const filePrefix = getSourceProfileFilePrefix(normalizedSourceId);
+
+  const matchingFiles: Array<{
+    $id: string;
+    name: string;
+  }> = [];
+
+  let offset = 0;
+
+  while (true) {
+    const result = await config.storage.listFiles({
+      bucketId: config.bucketId,
+      queries: [
+        Query.startsWith("name", filePrefix),
+        Query.limit(SOURCE_PROFILE_PAGE_SIZE),
+        Query.offset(offset),
+      ],
+      total: false,
+    });
+
+    const pageFiles = result.files
+      .filter(
+        (file) =>
+          file.name.startsWith(filePrefix) &&
+          file.name.endsWith(".json"),
+      )
+      .map((file) => ({
+        $id: file.$id,
+        name: file.name,
+      }));
+
+    matchingFiles.push(...pageFiles);
+
+    if (result.files.length < SOURCE_PROFILE_PAGE_SIZE) {
+      break;
+    }
+
+    offset += SOURCE_PROFILE_PAGE_SIZE;
+  }
+
+  matchingFiles.sort(
+    (a, b) =>
+      getProfileTimestamp(b.name) - getProfileTimestamp(a.name),
+  );
+
+  for (const file of matchingFiles) {
+    try {
+      const fileContent = await config.storage.getFileDownload({
+        bucketId: config.bucketId,
+        fileId: file.$id,
+      });
+
+      const jsonText = Buffer.from(fileContent).toString("utf8");
+      const document: unknown = JSON.parse(jsonText);
+
+      if (
+        typeof document !== "object" ||
+        document === null ||
+        Array.isArray(document)
+      ) {
+        continue;
+      }
+
+      const record = document as Record<string, unknown>;
+
+      if (record.sourceId !== normalizedSourceId) {
+        continue;
+      }
+
+      const profile = validateSourceProfile(
+        record.profile,
+        normalizedSourceId,
+      );
+
+      if (profile.status === "validated") {
+        return profile;
+      }
+    } catch {
+      // Ignore this version and try the next older profile.
+      continue;
+    }
+  }
+
+  return null;
 }

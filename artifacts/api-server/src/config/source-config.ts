@@ -225,7 +225,7 @@ function validateExtractionRules(value: unknown): SourceExtractionRules {
   };
 }
 
-function validateSourceProfile(value: unknown, sourceId: string): SourceProfile {
+export function validateSourceProfile(value: unknown, sourceId: string): SourceProfile {
   if (!isRecord(value)) {
     throw new Error(`Invalid profile for source ${sourceId}.`);
   }
