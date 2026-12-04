@@ -13,6 +13,7 @@ import {
   deleteCommunityReportImage,
   getCommunityReportImageFileId,
   saveSourceProfile,
+  getSourceProfile,
   getSourceProfileByFileId,
 } from "../lib/appwrite-storage";
 
@@ -322,21 +323,48 @@ router.post(
 
       stage = "download-by-file-id";
 
-      const loaded = await getSourceProfileByFileId(
+      const loadedByFileId = await getSourceProfileByFileId(
         sourceId,
         saved.fileId,
       );
 
-      const matches =
-        JSON.stringify(loaded) === JSON.stringify(profile);
+      const fileIdMatches =
+        JSON.stringify(loadedByFileId) === JSON.stringify(profile);
 
-      res.status(matches ? 200 : 500).json({
-        success: matches,
+      if (!fileIdMatches) {
+        res.status(500).json({
+          success: false,
+          sourceId,
+          fileId,
+          fileName,
+          stage,
+          loadedByFileIdFound: true,
+          fileIdProfilesMatch: false,
+          loadedByLookupFound: false,
+          lookupProfilesMatch: false,
+        });
+        return;
+      }
+
+      stage = "lookup-by-source-id";
+
+      const loadedByLookup = await getSourceProfile(sourceId);
+
+      const lookupMatches =
+        loadedByLookup !== null &&
+        JSON.stringify(loadedByLookup) === JSON.stringify(profile);
+
+      const success = fileIdMatches && lookupMatches;
+
+      res.status(success ? 200 : 500).json({
+        success,
         sourceId,
         fileId,
         fileName,
-        loadedProfileFound: true,
-        profilesMatch: matches,
+        loadedByFileIdFound: true,
+        fileIdProfilesMatch: fileIdMatches,
+        loadedByLookupFound: loadedByLookup !== null,
+        lookupProfilesMatch: lookupMatches,
       });
     } catch (error) {
       const diagnostic =
