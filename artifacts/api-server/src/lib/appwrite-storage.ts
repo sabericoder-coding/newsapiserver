@@ -83,6 +83,33 @@ function validateSourceId(sourceId: string): string {
   return normalized;
 }
 
+
+
+
+function parseDownloadedJson(fileContent: unknown): unknown {
+  if (
+    fileContent instanceof ArrayBuffer ||
+    ArrayBuffer.isView(fileContent) ||
+    Buffer.isBuffer(fileContent)
+  ) {
+    return JSON.parse(Buffer.from(fileContent as ArrayBuffer).toString("utf8"));
+  }
+
+  if (typeof fileContent === "string") {
+    return JSON.parse(fileContent);
+  }
+
+  if (
+    typeof fileContent === "object" &&
+    fileContent !== null
+  ) {
+    // node-appwrite may already parse application/json responses.
+    return fileContent;
+  }
+
+  throw new Error("Downloaded source profile has an unsupported format.");
+}
+
 function getSourceProfileFilePrefix(sourceId: string): string {
   return `${SOURCE_PROFILE_PREFIX}${sourceId}-`;
 }
@@ -292,15 +319,13 @@ export async function getSourceProfileByFileId(
     fileId,
   });
 
-  const jsonText = Buffer.from(fileContent).toString("utf8");
+let document: unknown;
 
-  let document: unknown;
-
-  try {
-    document = JSON.parse(jsonText);
-  } catch {
-    throw new Error("Downloaded source profile is not valid JSON.");
-  }
+try {
+  document = parseDownloadedJson(fileContent);
+} catch {
+  throw new Error("Downloaded source profile is not valid JSON.");
+}
 
   if (
     typeof document !== "object" ||
@@ -397,9 +422,7 @@ export async function getSourceProfile(
         fileId: file.$id,
       });
 
-      const jsonText = Buffer.from(fileContent).toString("utf8");
-      const document: unknown = JSON.parse(jsonText);
-
+      const document = parseDownloadedJson(fileContent);
       if (
         typeof document !== "object" ||
         document === null ||
