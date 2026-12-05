@@ -1,4 +1,3 @@
-
 import { Router, type IRouter } from "express";
 import {
   ListCountriesResponse,
@@ -6,51 +5,21 @@ import {
   ListCountryNewsResponse,
 } from "@workspace/api-zod";
 
+import {
+  getCountryDirectory,
+  getCountryCodeByName,
+} from "../lib/country-directory";
+import {
+  getCountryNewsCache,
+  saveCountryNewsCache,
+} from "../lib/news-cache";
 import { getCountryNews } from "../lib/news-provider";
 
 const router: IRouter = Router();
 
-const COUNTRIES_URL =
-  "https://api.first.org/data/v1/countries?limit=1000";
-
 router.get("/countries", async (req, res): Promise<void> => {
   try {
-    const response = await fetch(COUNTRIES_URL);
-
-    if (!response.ok) {
-      req.log.warn(
-        { status: response.status },
-        "Country source returned an error",
-      );
-
-      res.status(502).json({
-        error: "Country directory is unavailable.",
-      });
-      return;
-    }
-
-    const payload = (await response.json()) as {
-      data?: Record<
-        string,
-        {
-          country?: string;
-          region?: string;
-        }
-      >;
-    };
-
-    const countries = Object.entries(payload.data ?? {})
-      .filter(([, country]) => country.country)
-      .map(([code, country]) => ({
-        code,
-        name: country.country ?? "",
-        officialName: country.country ?? "",
-        region: country.region ?? "World",
-        subregion: "",
-        flagUrl: `https://flagcdn.com/w80/${code.toLowerCase()}.png`,
-        population: 0,
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const countries = await getCountryDirectory();
 
     res.json(ListCountriesResponse.parse(countries));
   } catch (error) {
@@ -77,19 +46,42 @@ router.get("/news", async (req, res): Promise<void> => {
     return;
   }
 
-  try {
-    // Currents API provides the country headlines.
-    // Results are cached for 20 minutes by getCountryNews().
-    const items = await getCountryNews(parsed.data.country);
+  const countryName = parsed.data.country;
 
-    if (!items.length) {
-      res.status(502).json({
-        error: `No fresh headlines found for ${parsed.data.country}.`,
+  try {
+    const countryCode = await getCountryCodeByName(countryName);
+
+    if (!countryCode) {
+      res.status(400).json({
+        error: `Unknown country: ${countryName}.`,
       });
       return;
     }
 
-    // Preserve the existing API response schema for Android.
+    // Return PostgreSQL cache immediately, regardless of its age.
+    const cached = await getCountryNewsCache(countryCode);
+
+    if (cached?.articles.length) {
+      const validatedItems = ListCountryNewsResponse.parse(
+        cached.articles,
+      );
+
+      res.json(validatedItems);
+      return;
+    }
+
+    // First-time cache miss: fetch news and save it for future requests.
+    const items = await getCountryNews(countryName);
+
+    if (!items.length) {
+      res.status(502).json({
+        error: `No fresh headlines found for ${countryName}.`,
+      });
+      return;
+    }
+
+    await saveCountryNewsCache(countryCode, countryName, items);
+
     const validatedItems = ListCountryNewsResponse.parse(items);
 
     res.json(validatedItems);
@@ -97,7 +89,7 @@ router.get("/news", async (req, res): Promise<void> => {
     req.log.error(
       {
         err: error,
-        country: parsed.data.country,
+        country: countryName,
       },
       "Failed to load country news",
     );

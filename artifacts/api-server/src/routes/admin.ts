@@ -9,12 +9,10 @@ import {
   requireAdminSession,
   loginRateLimit,
 } from "../lib/admin-auth";
+
 import {
   deleteCommunityReportImage,
   getCommunityReportImageFileId,
-  saveSourceProfile,
-  getSourceProfile,
-  getSourceProfileByFileId,
 } from "../lib/appwrite-storage";
 
 const router: IRouter = Router();
@@ -256,135 +254,6 @@ router.patch(
     } catch (error) {
       req.log.error({ err: error }, "Failed to moderate dashboard report");
       res.status(500).json({ error: "Could not update report." });
-    }
-  },
-);
-
-router.post(
-  "/admin/source-profile-storage-test",
-  requireSameOrigin,
-  requireAdminSession,
-  async (req, res): Promise<void> => {
-    const sourceId = `storage-test-${Date.now()}`;
-    const timestamp = new Date().toISOString();
-
-    const profile: SourceProfile = {
-      status: "validated",
-      version: 1,
-      generatedBy: "storage-round-trip-test",
-      generatedAt: timestamp,
-      validatedAt: timestamp,
-      rules: {
-        articleList: {
-          linkSelectors: ["a[href]"],
-          paginationSelectors: [],
-          excludeUrlContains: [],
-          maxPages: 1,
-        },
-        article: {
-          title: {
-            css: ["h1"],
-            meta: ["og:title"],
-            jsonLd: ["headline"],
-          },
-          publishedAt: {
-            css: [],
-            meta: ["article:published_time"],
-            jsonLd: ["datePublished"],
-          },
-          image: {
-            css: [],
-            meta: ["og:image"],
-            jsonLd: ["image"],
-          },
-          author: {
-            css: [],
-            meta: ["author"],
-            jsonLd: ["author.name"],
-          },
-          content: {
-            css: ["article"],
-            meta: ["description"],
-            jsonLd: ["articleBody"],
-          },
-        },
-      },
-    };
-
-    let fileId: string | null = null;
-    let fileName: string | null = null;
-    let stage = "upload";
-
-    try {
-      const saved = await saveSourceProfile(sourceId, profile);
-
-      fileId = saved.fileId;
-      fileName = saved.fileName;
-
-      stage = "download-by-file-id";
-
-      const loadedByFileId = await getSourceProfileByFileId(
-        sourceId,
-        saved.fileId,
-      );
-
-      const fileIdMatches =
-        JSON.stringify(loadedByFileId) === JSON.stringify(profile);
-
-      if (!fileIdMatches) {
-        res.status(500).json({
-          success: false,
-          sourceId,
-          fileId,
-          fileName,
-          stage,
-          loadedByFileIdFound: true,
-          fileIdProfilesMatch: false,
-          loadedByLookupFound: false,
-          lookupProfilesMatch: false,
-        });
-        return;
-      }
-
-      stage = "lookup-by-source-id";
-
-      const loadedByLookup = await getSourceProfile(sourceId);
-
-      const lookupMatches =
-        loadedByLookup !== null &&
-        JSON.stringify(loadedByLookup) === JSON.stringify(profile);
-
-      const success = fileIdMatches && lookupMatches;
-
-      res.status(success ? 200 : 500).json({
-        success,
-        sourceId,
-        fileId,
-        fileName,
-        loadedByFileIdFound: true,
-        fileIdProfilesMatch: fileIdMatches,
-        loadedByLookupFound: loadedByLookup !== null,
-        lookupProfilesMatch: lookupMatches,
-      });
-    } catch (error) {
-      const diagnostic =
-        error instanceof Error
-          ? `${error.name}: ${error.message}`
-          : String(error);
-
-      req.log.error(
-        { err: error, stage, fileId, fileName },
-        "Source profile storage test failed",
-      );
-
-      res.status(500).json({
-        success: false,
-        error: "Source profile storage test failed.",
-        stage,
-        diagnostic,
-        fileId,
-        fileName,
-      });
     }
   },
 );

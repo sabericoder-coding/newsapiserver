@@ -1,0 +1,122 @@
+import { pool } from "@workspace/db";
+import { getCountryDirectory } from "./lib/country-directory";
+import {
+  claimDueCountries,
+  completeCountryRefresh,
+  failCountryRefresh,
+  registerCountries,
+} from "./lib/news-cache-scheduler";
+import { refreshCountryNews } from "./lib/news-provider";
+
+const CLAIM_BATCH_SIZE = 5;
+const REFRESH_CONCURRENCY = 5;
+
+async function refreshOneCountry(country: Awaited<ReturnType<typeof claimDueCountries>>[number]): Promise<void> {
+  try {
+    const articles = await refreshCountryNews(country.countryName);
+
+    if (articles.length === 0) {
+      throw new Error("The news provider returned no articles.");
+    }
+
+    const saved = await completeCountryRefresh(
+      country.countryCode,
+      country.lockToken,
+      articles,
+    );
+
+    if (!saved) {
+      console.warn(
+        `[worker] Lock was no longer owned for ${country.countryCode}; results were not saved.`,
+      );
+      return;
+    }
+
+    console.log(
+      `[worker] Refreshed ${country.countryName} (${country.countryCode}): ${articles.length} articles.`,
+    );
+  } catch (error) {
+    console.error(
+      `[worker] Refresh failed for ${country.countryName} (${country.countryCode}):`,
+      error,
+    );
+
+    try {
+      const released = await failCountryRefresh(
+        country.countryCode,
+        country.lockToken,
+        error,
+      );
+
+      if (!released) {
+        console.warn(
+          `[worker] Could not release or update the lock for ${country.countryCode}; it may have expired or been claimed again.`,
+        );
+      }
+    } catch (failureError) {
+      console.error(
+        `[worker] Failed to record refresh failure for ${country.countryCode}:`,
+        failureError,
+      );
+    }
+  }
+}
+
+async function processBatch(
+  countries: Awaited<ReturnType<typeof claimDueCountries>>,
+): Promise<void> {
+  for (
+    let index = 0;
+    index < countries.length;
+    index += REFRESH_CONCURRENCY
+  ) {
+    const group = countries.slice(index, index + REFRESH_CONCURRENCY);
+    await Promise.all(group.map(refreshOneCountry));
+  }
+}
+
+async function runWorker(): Promise<void> {
+  try {
+    const directory = await getCountryDirectory();
+
+    await registerCountries(
+      directory.map((country) => ({
+        code: country.code,
+        name: country.name,
+      })),
+    );
+
+    console.log(
+      `[worker] Registered/verified ${directory.length} countries.`,
+    );
+
+    let totalClaimed = 0;
+
+    while (true) {
+      const claimed = await claimDueCountries(CLAIM_BATCH_SIZE);
+
+      if (claimed.length === 0) {
+        break;
+      }
+
+      totalClaimed += claimed.length;
+
+      console.log(
+        `[worker] Claimed ${claimed.length} countries; ${totalClaimed} claimed in this run.`,
+      );
+
+      await processBatch(claimed);
+    }
+
+    console.log(
+      `[worker] Run complete. Total countries claimed: ${totalClaimed}.`,
+    );
+  } finally {
+    await pool.end();
+  }
+}
+
+runWorker().catch((error) => {
+  console.error("[worker] Fatal worker error:", error);
+  process.exitCode = 1;
+});

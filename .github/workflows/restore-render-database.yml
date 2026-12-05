@@ -49,17 +49,26 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: backup
 
-      - name: Verify downloaded backup files
-        run: |
-          test -s backup/country-pulse.dump.gpg || {
-            echo "Encrypted database backup is missing."
-            exit 1
-          }
-          test -s backup/restore-contents.txt || {
-            echo "Restore contents file is missing."
-            exit 1
-          }
-          echo "Backup files are present."
+        - name: Verify downloaded backup files
+          run: |
+            set -euo pipefail
+
+            BACKUP_DIR="backup/country-pulse-postgres-backup-46484986066"
+
+            test -s "$BACKUP_DIR/country-pulse.dump.gpg" || {
+              echo "Encrypted database backup is missing."
+              find backup -maxdepth 3 -type f
+              exit 1
+            }
+
+            test -s "$BACKUP_DIR/restore-contents.txt" || {
+              echo "Restore contents file is missing."
+              find backup -maxdepth 3 -type f
+              exit 1
+            }
+
+            echo "Backup files are present."
+            cat "$BACKUP_DIR/restore-contents.txt"
 
       - name: Check target database and restore
         env:

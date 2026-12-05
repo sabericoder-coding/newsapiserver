@@ -1,4 +1,4 @@
-﻿import { XMLParser } from "fast-xml-parser";
+import { XMLParser } from "fast-xml-parser";
 import { load } from "cheerio";
 
 
@@ -417,54 +417,101 @@ export function parseNewsSitemap(
   }
   return { articleUrls: [], childSitemaps: [] };
 }
+
 export async function fetchNewsSitemap(
   sitemapUrl: string,
 ): Promise<SitemapResult> {
-  const url = new URL(sitemapUrl);
-  if (url.protocol !== "https:" && url.protocol !== "http:")
-    throw new Error("Sitemap URL must use HTTP or HTTPS.");
-  const response = await fetch(url, {
-    headers: {
-      Accept: "application/xml, text/xml",
-      "User-Agent": "CountryPulse/1.0 News Extractor",
-    },
-    signal: AbortSignal.timeout(8_000),
-  });
-  if (!response.ok)
-    throw new Error(`Sitemap request failed with HTTP ${response.status}.`);
+  let url = await assertPublicHttpUrl(sitemapUrl);
+  const signal = AbortSignal.timeout(8_000);
   const maxBytes = 2 * 1024 * 1024;
-  const contentLength = Number(response.headers.get("content-length"));
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    await response.body?.cancel();
-    throw new Error("Sitemap response exceeds the 2 MB limit.");
-  }
-  if (!response.body) throw new Error("Sitemap response has no body.");
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
-        await reader.cancel();
-        throw new Error("Sitemap response exceeds the 2 MB limit.");
+
+  for (let redirects = 0; redirects <= 5; redirects++) {
+    const response = await fetch(url, {
+      redirect: "manual",
+      headers: {
+        Accept: "application/xml, text/xml",
+        "User-Agent": "CountryPulse/1.0 News Extractor",
+      },
+      signal,
+    });
+
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
+      await response.body?.cancel();
+
+      if (!location) {
+        throw new Error("Sitemap redirect has no location.");
       }
-      chunks.push(value);
+
+      if (redirects === 5) {
+        throw new Error("Sitemap exceeded the redirect limit.");
+      }
+
+      url = await assertPublicHttpUrl(
+        new URL(location, url).toString(),
+      );
+      continue;
     }
-  } finally {
-    reader.releaseLock();
+
+    if (!response.ok) {
+      throw new Error(
+        `Sitemap request failed with HTTP ${response.status}.`,
+      );
+    }
+
+    const contentLength = Number(
+      response.headers.get("content-length"),
+    );
+
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await response.body?.cancel();
+      throw new Error("Sitemap response exceeds the 2 MB limit.");
+    }
+
+    if (!response.body) {
+      throw new Error("Sitemap response has no body.");
+    }
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        totalBytes += value.byteLength;
+
+        if (totalBytes > maxBytes) {
+          await reader.cancel();
+          throw new Error("Sitemap response exceeds the 2 MB limit.");
+        }
+
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const bytes = new Uint8Array(totalBytes);
+    let offset = 0;
+
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    const xml = new TextDecoder().decode(bytes);
+
+    if (!xml.trim()) {
+      throw new Error("Sitemap returned an empty response.");
+    }
+
+    return parseNewsSitemap(xml, url.toString());
   }
-  const bytes = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  const xml = new TextDecoder().decode(bytes);
-  if (!xml.trim()) throw new Error("Sitemap returned an empty response.");
-  return parseNewsSitemap(xml, url.toString());
+
+  throw new Error("Sitemap redirect limit exceeded.");
 }
 
 
@@ -516,15 +563,22 @@ export async function fetchRecursiveNewsSitemap(
   };
 }
 
-export type DiscoveredArticleLink = { url: string; anchorText: string };
+
+export type DiscoveredArticleLink = {
+  url: string;
+  anchorText: string;
+};
+
 export function discoverHtmlArticleLinks(
   html: string,
   pageUrl: string,
   maxLinks = 100,
+  articleListRules?: SourceExtractionRules["articleList"],
 ): DiscoveredArticleLink[] {
   if (!html.trim()) return [];
 
   const base = new URL(pageUrl);
+
   if (base.protocol !== "https:" && base.protocol !== "http:") {
     throw new Error("Page URL must use HTTP or HTTPS.");
   }
@@ -539,13 +593,15 @@ export function discoverHtmlArticleLinks(
   const excluded =
     /\/(tag|tags|category|categories|author|authors|login|register|account|search|privacy|terms|contact|about|advertise|newsletter|video|videos|photo|photos)(\/|$)|facebook\.com|twitter\.com|x\.com|instagram\.com|youtube\.com|linkedin\.com/i;
 
-  $("a[href]").each((_, element) => {
-    if (found.size >= linkLimit) return;
+  const customExclusions = (
+    articleListRules?.excludeUrlContains ?? []
+  ).filter((value) => typeof value === "string" && value.length > 0);
 
-    const rawHref = $(element).attr("href");
-    if (!rawHref) return;
+  function addLink(rawHref: string | undefined, rawAnchorText: string) {
+    if (found.size >= linkLimit || !rawHref) return;
 
     let url: URL;
+
     try {
       url = new URL(rawHref, base);
     } catch {
@@ -554,7 +610,10 @@ export function discoverHtmlArticleLinks(
 
     if (url.protocol !== "https:" && url.protocol !== "http:") return;
     if (url.username || url.password) return;
-    if (url.hostname.toLowerCase() !== base.hostname.toLowerCase()) return;
+
+    if (url.hostname.toLowerCase() !== base.hostname.toLowerCase()) {
+      return;
+    }
 
     url.hash = "";
 
@@ -566,29 +625,72 @@ export function discoverHtmlArticleLinks(
 
     url.searchParams.sort();
 
+    const normalized = url.toString();
+
     if (
       url.pathname === "/" ||
       excluded.test(url.pathname) ||
-      excluded.test(url.hostname)
+      excluded.test(url.hostname) ||
+      customExclusions.some((value) =>
+        normalized.toLowerCase().includes(value.toLowerCase()),
+      )
     ) {
       return;
     }
 
-    const normalized = url.toString();
     if (found.has(normalized)) return;
 
-    const anchorText = $(element)
-      .text()
-      .replace(/\s+/g, " ")
+const anchorText = rawAnchorText
+  .replace(/\s+/g, " ")
       .trim()
       .slice(0, 300);
 
-    found.set(normalized, { url: normalized, anchorText });
-  });
+    found.set(normalized, {
+      url: normalized,
+      anchorText,
+    });
+  }
+
+  // First, use the publisher's configured article link selectors.
+  for (const selector of articleListRules?.linkSelectors ?? []) {
+    if (found.size >= linkLimit) break;
+
+    try {
+      $(selector).each((_, element) => {
+        if (found.size >= linkLimit) return;
+
+        const candidates = $(element).is("a[href]")
+          ? $(element)
+          : $(element).find("a[href]");
+
+        candidates.each((_, anchor) => {
+          if (found.size >= linkLimit) return;
+
+          addLink(
+            $(anchor).attr("href"),
+            $(anchor).text(),
+          );
+        });
+      });
+    } catch {
+      // Ignore an invalid selector and continue with other selectors.
+    }
+  }
+
+  // Then retain generic discovery as a fallback.
+  if (found.size < linkLimit) {
+    $("a[href]").each((_, element) => {
+      if (found.size >= linkLimit) return;
+
+      addLink(
+        $(element).attr("href"),
+        $(element).text(),
+      );
+    });
+  }
 
   return [...found.values()];
 }
-
 
 
 
@@ -821,6 +923,7 @@ export function parseArticlePage(
   html: string,
   articleUrl: string,
   rules?: SourceExtractionRules,
+  allowJsonLd = true,
 ): ArticlePageMetadata {
   if (!html.trim()) {
     return {
@@ -834,7 +937,7 @@ export function parseArticlePage(
   }
 
   const $ = load(html);
-  const objects = readJsonLdObjects(html);
+  const objects = allowJsonLd ? readJsonLdObjects(html) : [];
   const articleRules = rules?.article;
 
   const title = extractArticleField(
@@ -909,6 +1012,7 @@ export function parseArticlePage(
 export async function fetchArticlePage(
   articleUrl: string,
   rules?: SourceExtractionRules,
+  allowJsonLd = true,
 ): Promise<ArticlePageMetadata> {
   let url = await assertPublicHttpUrl(articleUrl);
   const signal = AbortSignal.timeout(60_000);
@@ -979,8 +1083,280 @@ export async function fetchArticlePage(
     }
     const html = new TextDecoder().decode(bytes);
     if (!html.trim()) throw new Error("Article returned an empty response.");
-    return parseArticlePage(html, url.toString(), rules);
+    return parseArticlePage(html, url.toString(), rules, allowJsonLd);
   }
 
   throw new Error("Article redirect limit exceeded.");
+}
+
+
+
+
+
+export async function fetchHtmlPage(
+  pageUrl: string,
+): Promise<{ url: string; html: string }> {
+  let url = await assertPublicHttpUrl(pageUrl);
+  const signal = AbortSignal.timeout(8_000);
+  const maxBytes = 2 * 1024 * 1024;
+
+  for (let redirects = 0; redirects <= 5; redirects++) {
+    const response = await fetch(url, {
+      redirect: "manual",
+      headers: {
+        Accept: "text/html, application/xhtml+xml",
+        "User-Agent": "CountryPulse/1.0 News Extractor",
+      },
+      signal,
+    });
+
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
+      await response.body?.cancel();
+
+      if (!location) {
+        throw new Error("Homepage redirect has no location.");
+      }
+
+      if (redirects === 5) {
+        throw new Error("Homepage exceeded the redirect limit.");
+      }
+
+      url = await assertPublicHttpUrl(
+        new URL(location, url).toString(),
+      );
+      continue;
+    }
+
+    if (!response.ok) {
+      throw new Error(
+        `Homepage request failed with HTTP ${response.status}.`,
+      );
+    }
+
+    const contentType =
+      response.headers.get("content-type")?.toLowerCase() ?? "";
+
+    if (
+      contentType &&
+      !contentType.includes("text/html") &&
+      !contentType.includes("application/xhtml+xml")
+    ) {
+      await response.body?.cancel();
+      throw new Error("Homepage response is not HTML.");
+    }
+
+    const contentLength = Number(
+      response.headers.get("content-length"),
+    );
+
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await response.body?.cancel();
+      throw new Error("Homepage response exceeds the 2 MB limit.");
+    }
+
+    if (!response.body) {
+      throw new Error("Homepage response has no body.");
+    }
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        totalBytes += value.byteLength;
+
+        if (totalBytes > maxBytes) {
+          await reader.cancel();
+          throw new Error("Homepage response exceeds the 2 MB limit.");
+        }
+
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const bytes = new Uint8Array(totalBytes);
+    let offset = 0;
+
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    const html = new TextDecoder().decode(bytes);
+
+    if (!html.trim()) {
+      throw new Error("Homepage returned an empty response.");
+    }
+
+    return {
+      url: url.toString(),
+      html,
+    };
+  }
+
+  throw new Error("Homepage redirect limit exceeded.");
+}
+
+
+
+
+
+
+
+
+export type DiscoveredSourceEndpoints = {
+  feedUrls: string[];
+  sitemapUrls: string[];
+};
+
+async function fetchRobotsTxt(websiteUrl: string): Promise<string> {
+  let url = await assertPublicHttpUrl(
+    new URL("/robots.txt", websiteUrl).toString(),
+  );
+
+  const signal = AbortSignal.timeout(8_000);
+
+  for (let redirects = 0; redirects <= 5; redirects++) {
+    const response = await fetch(url, {
+      redirect: "manual",
+      headers: {
+        Accept: "text/plain",
+        "User-Agent": "CountryPulse/1.0 News Extractor",
+      },
+      signal,
+    });
+
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
+      await response.body?.cancel();
+
+      if (!location) {
+        throw new Error("robots.txt redirect has no location.");
+      }
+
+      if (redirects === 5) {
+        throw new Error("robots.txt exceeded the redirect limit.");
+      }
+
+      url = await assertPublicHttpUrl(
+        new URL(location, url).toString(),
+      );
+      continue;
+    }
+
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return "";
+    }
+
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(
+        `robots.txt request failed with HTTP ${response.status}.`,
+      );
+    }
+
+    const contentLength = Number(
+      response.headers.get("content-length"),
+    );
+
+    if (Number.isFinite(contentLength) && contentLength > 256 * 1024) {
+      await response.body?.cancel();
+      throw new Error("robots.txt exceeds the 256 KB limit.");
+    }
+
+    const text = await response.text();
+
+    if (new TextEncoder().encode(text).byteLength > 256 * 1024) {
+      throw new Error("robots.txt exceeds the 256 KB limit.");
+    }
+
+    return text;
+  }
+
+  throw new Error("robots.txt redirect limit exceeded.");
+}
+
+export async function discoverSourceEndpoints(
+  homepageUrl: string,
+  homepageHtml: string,
+): Promise<DiscoveredSourceEndpoints> {
+  const feedUrls = new Set<string>();
+  const sitemapUrls = new Set<string>();
+  const $ = load(homepageHtml);
+
+  $("link[rel]").each((_index, element) => {
+    const rel = ($(element).attr("rel") ?? "").toLowerCase();
+    const type = ($(element).attr("type") ?? "").toLowerCase();
+    const href = $(element).attr("href");
+
+    if (!href) return;
+
+    const resolved = resolveHttpUrl(href, homepageUrl);
+    if (!resolved) return;
+
+    if (
+      rel.split(/\s+/).includes("alternate") &&
+      (
+        type.includes("rss") ||
+        type.includes("atom") ||
+        /(?:rss|atom)(?:\.xml)?(?:$|[?#])/i.test(resolved)
+      )
+    ) {
+      feedUrls.add(resolved);
+    }
+
+    if (
+      rel.split(/\s+/).includes("sitemap") ||
+      /sitemap(?:[-_][^/?#]+)?\.xml(?:$|[?#])/i.test(resolved)
+    ) {
+      sitemapUrls.add(resolved);
+    }
+  });
+
+  $("a[href]").each((_index, element) => {
+    const href = $(element).attr("href");
+    if (!href) return;
+
+    const resolved = resolveHttpUrl(href, homepageUrl);
+    if (!resolved) return;
+
+    if (/sitemap(?:[-_][^/?#]+)?\.xml(?:$|[?#])/i.test(resolved)) {
+      sitemapUrls.add(resolved);
+    }
+
+    if (/(?:^|[/?#._-])(?:rss|feed|atom)(?:[/?#._-]|$)/i.test(resolved)) {
+      feedUrls.add(resolved);
+    }
+  });
+
+  try {
+    const robotsText = await fetchRobotsTxt(homepageUrl);
+
+    for (const line of robotsText.split(/\r?\n/)) {
+      const match = line.match(/^\s*Sitemap\s*:\s*(\S+)/i);
+      if (!match) continue;
+
+      const resolved = resolveHttpUrl(match[1], homepageUrl);
+      if (resolved) sitemapUrls.add(resolved);
+    }
+  } catch {
+    // robots.txt is optional; homepage discovery must still succeed.
+  }
+
+  const origin = new URL(homepageUrl).origin;
+  sitemapUrls.add(new URL("/sitemap.xml", origin).toString());
+  sitemapUrls.add(new URL("/sitemap_index.xml", origin).toString());
+
+  return {
+    feedUrls: Array.from(feedUrls).slice(0, 20),
+    sitemapUrls: Array.from(sitemapUrls).slice(0, 20),
+  };
 }

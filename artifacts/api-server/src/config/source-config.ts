@@ -109,6 +109,18 @@ function requireStringArray(value: unknown, field: string): string[] {
   );
 }
 
+function requireSelectorArray(value: unknown, field: string): string[] {
+  const selectors = requireStringArray(value, field);
+  if (selectors.length > 20) throw new Error("Invalid source profile: " + field + " has too many selectors.");
+  for (const [index, selector] of selectors.entries()) {
+    const normalized = selector.trim().toLowerCase();
+    if (!normalized || selector.length > 200 || ["*", "html", "body", ":root"].includes(normalized)) {
+      throw new Error("Invalid source profile: " + field + "[" + index + "] is not acceptable.");
+    }
+  }
+  return selectors;
+}
+
 function validateTimestamp(value: unknown, field: string): string {
   const timestamp = requireString(value, field);
 
@@ -162,9 +174,9 @@ function validateFieldRules(
   }
 
   return {
-    css: requireStringArray(value.css, `${field}.css`),
-    meta: requireStringArray(value.meta, `${field}.meta`),
-    jsonLd: requireStringArray(value.jsonLd, `${field}.jsonLd`),
+    css: requireSelectorArray(value.css, field + ".css"),
+    meta: requireSelectorArray(value.meta, field + ".meta"),
+    jsonLd: requireSelectorArray(value.jsonLd, field + ".jsonLd"),
   };
 }
 
@@ -195,11 +207,11 @@ function validateExtractionRules(value: unknown): SourceExtractionRules {
 
   return {
     articleList: {
-      linkSelectors: requireStringArray(
+      linkSelectors: requireSelectorArray(
         articleList.linkSelectors,
         "profile.rules.articleList.linkSelectors",
       ),
-      paginationSelectors: requireStringArray(
+      paginationSelectors: requireSelectorArray(
         articleList.paginationSelectors,
         "profile.rules.articleList.paginationSelectors",
       ),
@@ -507,4 +519,32 @@ export function getConfiguredCountryCodes(): string[] {
 
 export function getConfiguredCountryNames(): string[] {
   return [...countryConfigs.values()].map((country) => country.countryName);
+}
+
+
+
+
+
+
+
+export function getCountryCodeByName(countryName: string): string | null {
+  const normalizedName = countryName.trim().toLowerCase();
+
+  if (!normalizedName) {
+    return null;
+  }
+
+  const normalizedCode = countryName.trim().toUpperCase();
+
+  if (countryConfigs.has(normalizedCode)) {
+    return normalizedCode;
+  }
+
+  for (const [countryCode, country] of countryConfigs) {
+    if (country.countryName.trim().toLowerCase() === normalizedName) {
+      return countryCode;
+    }
+  }
+
+  return null;
 }
