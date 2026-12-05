@@ -75,41 +75,47 @@ async function processBatch(
   }
 }
 
+
+const MAX_COUNTRIES_PER_RUN = 10;
+
 async function runWorker(): Promise<void> {
-    const directory = await getCountryDirectory();
+  const directory = await getCountryDirectory();
 
-    await registerCountries(
-      directory.map((country) => ({
-        code: country.code,
-        name: country.name,
-      })),
+  await registerCountries(
+    directory.map((country) => ({
+      code: country.code,
+      name: country.name,
+    })),
+  );
+
+  console.log(
+    `[worker] Registered/verified ${directory.length} countries.`,
+  );
+
+  let totalClaimed = 0;
+
+  while (totalClaimed < MAX_COUNTRIES_PER_RUN) {
+    const remaining = MAX_COUNTRIES_PER_RUN - totalClaimed;
+    const claimed = await claimDueCountries(
+      Math.min(CLAIM_BATCH_SIZE, remaining),
     );
 
-    console.log(
-      `[worker] Registered/verified ${directory.length} countries.`,
-    );
-
-    let totalClaimed = 0;
-
-    while (true) {
-      const claimed = await claimDueCountries(CLAIM_BATCH_SIZE);
-
-      if (claimed.length === 0) {
-        break;
-      }
-
-      totalClaimed += claimed.length;
-
-      console.log(
-        `[worker] Claimed ${claimed.length} countries; ${totalClaimed} claimed in this run.`,
-      );
-
-      await processBatch(claimed);
+    if (claimed.length === 0) {
+      break;
     }
 
+    totalClaimed += claimed.length;
+
     console.log(
-      `[worker] Run complete. Total countries claimed: ${totalClaimed}.`,
+      `[worker] Claimed ${claimed.length} countries; ${totalClaimed} claimed in this run.`,
     );
+
+    await processBatch(claimed);
+  }
+
+  console.log(
+    `[worker] Run complete. Total countries claimed: ${totalClaimed}.`,
+  );
 }
 
 
