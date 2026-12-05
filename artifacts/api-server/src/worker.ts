@@ -1,4 +1,4 @@
-import { pool } from "@workspace/db";
+
 import { getCountryDirectory } from "./lib/country-directory";
 import {
   claimDueCountries,
@@ -76,7 +76,6 @@ async function processBatch(
 }
 
 async function runWorker(): Promise<void> {
-  try {
     const directory = await getCountryDirectory();
 
     await registerCountries(
@@ -111,12 +110,34 @@ async function runWorker(): Promise<void> {
     console.log(
       `[worker] Run complete. Total countries claimed: ${totalClaimed}.`,
     );
-  } finally {
-    await pool.end();
-  }
 }
 
-runWorker().catch((error) => {
-  console.error("[worker] Fatal worker error:", error);
-  process.exitCode = 1;
-});
+
+
+export default async ({ req, res, log, error }: any) => {
+  log("[worker] Appwrite worker execution started.");
+
+  try {
+    await runWorker();
+
+    log("[worker] Appwrite worker execution completed.");
+
+    return res.json({
+      success: true,
+      message: "Country news worker completed successfully.",
+    });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : String(err);
+
+    error(`[worker] Execution failed: ${message}`);
+
+    return res.json(
+      {
+        success: false,
+        error: message,
+      },
+      500,
+    );
+  }
+};
