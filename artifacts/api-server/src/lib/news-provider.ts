@@ -1131,7 +1131,7 @@ async function fetchConfiguredCountrySources(
         });
       }
 
-      if (sourceItems.length === 0 && extractedArticleCount === 0 && source.extraction.allowLlmFallback && profile.status !== "validated") {
+      if (source.extraction.allowLlmFallback && profile.status !== "validated") {
         const sourceHostname = new URL(source.website).hostname.toLowerCase();
         const candidateUrls = articleUrls.filter((url) => {
           try {
