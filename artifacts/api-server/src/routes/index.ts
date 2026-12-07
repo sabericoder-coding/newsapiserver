@@ -7,6 +7,7 @@ import observerTestRouter from "./observer-test";
 
 
 import nilepostTestRouter from "./nilepost-test";
+import afghanistanTestRouter from "./afghanistan-test";
 
 const router: IRouter = Router();
 
@@ -19,5 +20,6 @@ router.use(observerTestRouter);
 
 
 router.use(nilepostTestRouter);
+router.use(afghanistanTestRouter);
 
 export default router;
