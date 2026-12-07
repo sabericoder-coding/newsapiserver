@@ -1,7 +1,7 @@
 import { Router, type IRouter, type RequestHandler } from "express";
 import { and, desc, eq, ilike, or } from "drizzle-orm";
 import { db, communityReportsTable } from "@workspace/db";
-import {
+import { 
   adminLoginHandler,
   adminLogoutHandler,
   requireAdminSession,
