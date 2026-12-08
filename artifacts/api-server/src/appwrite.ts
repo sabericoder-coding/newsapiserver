@@ -1,3 +1,4 @@
+
 import app from "./app";
 import { toFetchHandler } from "srvx/node";
 
@@ -13,10 +14,21 @@ const fetchHandler = toFetchHandler(app);
 
 export default async ({
   req,
+  log,
   error,
 }: AppwriteFunctionContext): Promise<Response> => {
+  const url = new URL(req.raw.url);
+
+  log(`Incoming request: ${req.raw.method} ${url.pathname}`);
+
   try {
-    return await fetchHandler(req.raw);
+    const response = await fetchHandler(req.raw);
+
+    log(
+      `Response: ${req.raw.method} ${url.pathname} - HTTP ${response.status}, Content-Type: ${response.headers.get("content-type")}, Content-Length: ${response.headers.get("content-length")}`,
+    );
+
+    return response;
   } catch (err) {
     const message =
       err instanceof Error ? err.message : String(err);
