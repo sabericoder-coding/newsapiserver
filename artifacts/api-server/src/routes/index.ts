@@ -1,4 +1,4 @@
-import { Router, type IRouter } from "express";
+﻿import { Router, type IRouter } from "express";
 import healthRouter from "./health";
 import worldRouter from "./world";
 import communityRouter from "./community";
@@ -7,6 +7,7 @@ import observerTestRouter from "./observer-test";
 
 
 import nilepostTestRouter from "./nilepost-test";
+import pajhwokTestRouter from "./pajhwok-test";
 
 const router: IRouter = Router();
 
@@ -19,5 +20,7 @@ router.use(observerTestRouter);
 
 
 router.use(nilepostTestRouter);
+router.use(pajhwokTestRouter);
 
 export default router;
+
