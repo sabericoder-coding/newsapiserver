@@ -57,9 +57,11 @@ router.get("/news", async (req, res): Promise<void> => {
     }
 
     // Return PostgreSQL cache immediately, regardless of its age.
+    req.log.info({ country: countryName, countryCode }, "[news-route] Checking PostgreSQL cache.");
     const cached = await getCountryNewsCache(countryCode);
 
     if (cached?.articles.length) {
+      req.log.info({ country: countryName, countryCode, articleCount: cached.articles.length, fetchedAt: cached.fetchedAt }, "[news-route] CACHE HIT: Returning saved PostgreSQL articles without running GapGPT.");
       const validatedItems = ListCountryNewsResponse.parse(
         cached.articles,
       );
@@ -68,8 +70,11 @@ router.get("/news", async (req, res): Promise<void> => {
       return;
     }
 
+    req.log.warn({ country: countryName, countryCode }, "[news-route] CACHE MISS: Starting live news fetch.");
+
     // First-time cache miss: fetch news and save it for future requests.
     const items = await getCountryNews(countryName);
+    req.log.info({ country: countryName, articleCount: items.length }, "[news-route] Live news fetch completed.");
 
     if (!items.length) {
       res.status(502).json({
@@ -79,6 +84,7 @@ router.get("/news", async (req, res): Promise<void> => {
     }
 
     await saveCountryNewsCache(countryCode, countryName, items);
+    req.log.info({ country: countryName, countryCode, articleCount: items.length }, "[news-route] DATABASE SAVE SUCCESS: Live articles saved to PostgreSQL.");
 
     const validatedItems = ListCountryNewsResponse.parse(items);
 

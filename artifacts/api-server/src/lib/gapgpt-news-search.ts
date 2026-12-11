@@ -309,6 +309,8 @@ Do not include Markdown, explanations, comments,
 or additional fields.
 `;
 
+  console.log(`[GapGPT] SEARCH START: Publisher="${source.name}", country="${country}", domain="${hostname}".`);
+
   const response = await fetch(
     "https://api.gapgpt.app/v1/responses",
     {
@@ -348,6 +350,7 @@ or additional fields.
     );
   }
 
+  console.log(`[GapGPT] API RESPONSE: Publisher="${source.name}", HTTP ${response.status}.`);
   const payload = (await response.json()) as ResponsesPayload;
 
   const rawArticles = parseArticles(

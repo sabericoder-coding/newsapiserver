@@ -12,8 +12,10 @@ const CLAIM_BATCH_SIZE = 5;
 const REFRESH_CONCURRENCY = 5;
 
 async function refreshOneCountry(country: Awaited<ReturnType<typeof claimDueCountries>>[number]): Promise<void> {
+  console.log(`[worker] REFRESH START: ${country.countryName} (${country.countryCode}).`);
   try {
     const articles = await refreshCountryNews(country.countryName);
+    console.log(`[worker] PROVIDER COMPLETE: ${country.countryName} returned ${articles.length} article(s).`);
 
     if (articles.length === 0) {
       throw new Error("The news provider returned no articles.");
@@ -33,7 +35,7 @@ async function refreshOneCountry(country: Awaited<ReturnType<typeof claimDueCoun
     }
 
     console.log(
-      `[worker] Refreshed ${country.countryName} (${country.countryCode}): ${articles.length} articles.`,
+      `[worker] DATABASE SAVE SUCCESS: ${country.countryName} (${country.countryCode}), ${articles.length} article(s).`,
     );
   } catch (error) {
     console.error(
