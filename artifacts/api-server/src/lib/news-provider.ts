@@ -1,4 +1,4 @@
-
+import { searchPublisherNews } from "./gapgpt-news-search";
 import { XMLParser } from "fast-xml-parser";
 import { isIP } from "node:net";
 import {
@@ -1002,171 +1002,18 @@ async function fetchConfiguredCountrySources(
   for (const source of sources) {
     try {
       console.log(
-        `[news] Checking configured source "${source.name}" for "${country}".`,
+        `[news] Searching configured publisher "${source.name}" for "${country}" with GapGPT.`,
       );
 
-      let profile: SourceProfile = source.profile;
-
-      try {
-        const savedProfile = await getSourceProfile(source.id);
-        if (savedProfile) {
-          profile = savedProfile;
-        }
-      } catch (error) {
-        console.warn(
-          `[news] Could not load saved profile for "${source.name}":`,
-          error instanceof Error ? error.message : error,
-        );
-      }
-
-      const rules =
-        profile.status === "validated"
-          ? profile.rules ?? undefined
-          : undefined;
-
-      const homepage = await fetchHtmlPage(source.website);
-      const endpoints = await discoverSourceEndpoints(
-        homepage.url,
-        homepage.html,
-      );
-
-      const sourceItems: CountryNewsItem[] = [];
-
-      // Discover and parse RSS or Atom feeds.
-      if (
-        source.extraction.allowRssDiscovery &&
-        endpoints.feedUrls.length > 0
-      ) {
-        const feedResults = await Promise.allSettled(
-          endpoints.feedUrls.map((url) =>
-            fetchNewsFeed(url, source.name),
-          ),
-        );
-
-        for (const result of feedResults) {
-          if (result.status !== "fulfilled") continue;
-
-          for (const article of result.value) {
-            if (!article.title?.trim() || !article.link?.trim()) continue;
-
-            sourceItems.push({
-              id: article.link,
-              title: article.title.trim(),
-              publisher: source.name,
-              link: article.link,
-              publishedAt: normalizePublishedDate(
-                article.publishedAt,
-              ),
-              imageUrl: normalizeImageUrl(article.imageUrl) ?? null,
-            });
-          }
-        }
-      }
-
-      // Discover article URLs through XML sitemaps.
-      const sitemapUrls: string[] = [];
-
-      if (
-        source.extraction.allowSitemapDiscovery &&
-        endpoints.sitemapUrls.length > 0
-      ) {
-        const sitemapResults = await Promise.allSettled(
-          endpoints.sitemapUrls.map((url) =>
-            fetchRecursiveNewsSitemap(url, {
-              maxDepth: 2,
-              maxSitemaps: 8,
-            }),
-          ),
-        );
-
-        for (const result of sitemapResults) {
-          if (result.status !== "fulfilled") continue;
-
-          sitemapUrls.push(
-            ...result.value.articleUrls.map((article) => article.url),
-          );
-        }
-      }
-
-      // Discover article URLs from the homepage HTML.
-      const htmlUrls = source.extraction.allowHtmlDiscovery
-        ? discoverHtmlArticleLinks(
-            homepage.html,
-            homepage.url,
-            40,
-            rules?.articleList,
-          ).map((article) => article.url)
-        : [];
-
-      // Fetch a maximum of 10 article pages per configured source.
-      const articleUrls = [
-        ...new Set([...sitemapUrls, ...htmlUrls]),
-      ].slice(0, 10);
-
-      const articleResults = await Promise.allSettled(
-        articleUrls.map((url) => fetchArticlePage(url, rules, source.extraction.allowJsonLd)),
-      );
-
-      let extractedArticleCount = 0;
-
-      for (let index = 0; index < articleResults.length; index++) {
-        const result = articleResults[index];
-        if (result.status !== "fulfilled") continue;
-
-        const article = result.value;
-        if (!article.title?.trim()) continue;
-        extractedArticleCount++;
-
-        const link = articleUrls[index];
-
-        sourceItems.push({
-          id: link,
-          title: article.title.trim(),
-          publisher: source.name,
-          link,
-          publishedAt: normalizePublishedDate(
-            article.publishedAt,
-          ),
-          imageUrl: normalizeImageUrl(article.imageUrl) ?? null,
-        });
-      }
-
-      if (source.extraction.allowLlmFallback && profile.status !== "validated") {
-        const sourceHostname = new URL(source.website).hostname.toLowerCase();
-        const candidateUrls = articleUrls.filter((url) => {
-          try {
-            const candidate = new URL(url);
-            return candidate.protocol === "https:" && candidate.hostname.toLowerCase() === sourceHostname && candidate.pathname !== "/";
-          } catch {
-            return false;
-          }
-        });
-        if (candidateUrls.length >= 2) {
-          try {
-            const generated = await generateAndSaveSourceProfile(
-  source,
-  candidateUrls,
-  homepage,
-);
-
-            for (const article of generated.articles) {
-              if (!article.metadata.title?.trim()) continue;
-              sourceItems.push({ id: article.url, title: article.metadata.title.trim(), publisher: source.name, link: article.url, publishedAt: normalizePublishedDate(article.metadata.publishedAt), imageUrl: normalizeImageUrl(article.metadata.imageUrl) ?? null });
-            }
-            console.log("[news] Generated and saved an extraction profile for " + source.name + ".");
-          } catch (error) {
-            console.warn("[news] LLM profile generation failed for " + source.name + ":", error instanceof Error ? error.message : error);
-          }
-        }
-      }
-      collected.push(...sourceItems);
+      const articles = await searchPublisherNews(country, source);
+      collected.push(...articles);
 
       console.log(
-        `[news] Configured source "${source.name}" returned ${sourceItems.length} article(s).`,
+        `[news] Configured source "${source.name}" returned ${articles.length} article(s).`,
       );
     } catch (error) {
       console.warn(
-        `[news] Configured source "${source.name}" failed:`,
+        `[news] GapGPT search failed for "${source.name}":`,
         error instanceof Error ? error.message : error,
       );
     }
@@ -1174,7 +1021,6 @@ async function fetchConfiguredCountrySources(
 
   return collected;
 }
-
 
 
 

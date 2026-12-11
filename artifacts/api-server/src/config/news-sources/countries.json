@@ -1,83 +1,54 @@
-﻿{
-    "UG":  {
-               "countryCode":  "UG",
-               "countryName":  "Uganda",
-               "sources":  [
-                               {
-                                   "id":  "observer-ug",
-                                   "name":  "The Observer",
-                                   "website":  "https://observer.ug/",
-                                   "enabled":  true,
-                                   "priority":  1,
-                                   "extraction":  {
-                                                      "method":  "auto",
-                                                      "allowRssDiscovery":  true,
-                                                      "allowSitemapDiscovery":  true,
-                                                      "allowHtmlDiscovery":  true,
-                                                      "allowJsonLd":  true,
-                                                      "allowLlmFallback":  true
-                                                  },
-                                   "profile":  {
-                                                   "status":  "not_configured",
-                                                   "version":  1,
-                                                   "generatedBy":  null,
-                                                   "generatedAt":  null,
-                                                   "validatedAt":  null,
-                                                   "rules":  null
-                                               }
-                               },
-                               {
-                                   "id":  "nilepost-ug",
-                                   "name":  "Nile Post",
-                                   "website":  "https://nilepost.co.ug/",
-                                   "enabled":  true,
-                                   "priority":  2,
-                                   "extraction":  {
-                                                      "method":  "auto",
-                                                      "allowRssDiscovery":  true,
-                                                      "allowSitemapDiscovery":  true,
-                                                      "allowHtmlDiscovery":  true,
-                                                      "allowJsonLd":  true,
-                                                      "allowLlmFallback":  true
-                                                  },
-                                   "profile":  {
-                                                   "status":  "not_configured",
-                                                   "version":  1,
-                                                   "generatedBy":  null,
-                                                   "generatedAt":  null,
-                                                   "validatedAt":  null,
-                                                   "rules":  null
-                                               }
-                               }
-                           ]
-           },
-    "AF":  {
-               "countryCode":  "AF",
-               "countryName":  "Afghanistan",
-               "sources":  [
-                               {
-                                   "id":  "pajhwok-af",
-                                   "name":  "Pajhwok Afghan News",
-                                   "website":  "https://pajhwok.com/",
-                                   "enabled":  true,
-                                   "priority":  1,
-                                   "extraction":  {
-                                                      "method":  "auto",
-                                                      "allowRssDiscovery":  true,
-                                                      "allowSitemapDiscovery":  true,
-                                                      "allowHtmlDiscovery":  true,
-                                                      "allowJsonLd":  true,
-                                                      "allowLlmFallback":  true
-                                                  },
-                                   "profile":  {
-                                                   "status":  "not_configured",
-                                                   "version":  1,
-                                                   "generatedBy":  null,
-                                                   "generatedAt":  null,
-                                                   "validatedAt":  null,
-                                                   "rules":  null
-                                               }
-                               }
-                           ]
-           }
+{
+  "UG": {
+    "countryCode": "UG",
+    "countryName": "Uganda",
+    "sources": [
+      {
+        "id": "observer-ug",
+        "name": "The Observer",
+        "website": "https://observer.ug/",
+        "enabled": true,
+        "priority": 1,
+        "extraction": {
+          "method": "auto",
+          "allowRssDiscovery": true,
+          "allowSitemapDiscovery": true,
+          "allowHtmlDiscovery": true,
+          "allowJsonLd": true,
+          "allowLlmFallback": true
+        },
+        "profile": {
+          "status": "not_configured",
+          "version": 1,
+          "generatedBy": null,
+          "generatedAt": null,
+          "validatedAt": null,
+          "rules": null
+        }
+      },
+      {
+        "id": "nilepost-ug",
+        "name": "Nile Post",
+        "website": "https://nilepost.co.ug/",
+        "enabled": true,
+        "priority": 2,
+        "extraction": {
+          "method": "auto",
+          "allowRssDiscovery": true,
+          "allowSitemapDiscovery": true,
+          "allowHtmlDiscovery": true,
+          "allowJsonLd": true,
+          "allowLlmFallback": true
+        },
+        "profile": {
+          "status": "not_configured",
+          "version": 1,
+          "generatedBy": null,
+          "generatedAt": null,
+          "validatedAt": null,
+          "rules": null
+        }
+      }
+    ]
+  }
 }
