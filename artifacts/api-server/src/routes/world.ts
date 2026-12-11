@@ -5,8 +5,7 @@ import {
   ListCountryNewsResponse,
 } from "@workspace/api-zod";
 
-import { getCountryDirectory } from "../lib/country-directory";
-import { getCountryCodeByName } from "../config/source-config";
+import { getCountryCodeByName, getCountryDirectory } from "../lib/country-directory";
 import {
   getCountryNewsCache,
   saveCountryNewsCache,
