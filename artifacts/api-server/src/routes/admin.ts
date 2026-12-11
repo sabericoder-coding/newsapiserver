@@ -1,6 +1,5 @@
 
 import { Router, type IRouter, type RequestHandler } from "express";
-import type { SourceProfile } from "../config/source-config";
 import { and, desc, eq, ilike, or } from "drizzle-orm";
 import { db, communityReportsTable } from "@workspace/db";
 import {

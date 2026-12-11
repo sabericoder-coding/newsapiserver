@@ -1,4 +1,3 @@
-
 import { randomUUID } from "node:crypto";
 import {
   Client,
@@ -8,10 +7,7 @@ import {
   Storage,
 } from "node-appwrite";
 import { InputFile } from "node-appwrite/file";
-import {
-  SourceProfile,
-  validateSourceProfile,
-} from "../config/source-config";
+import type { PublisherConfiguration } from "../config/source-config";
 
 interface AppwriteConfig {
   endpoint: string;
@@ -25,8 +21,8 @@ interface UploadedCommunityImage {
   url: string;
 }
 
-const SOURCE_PROFILE_PREFIX = "source-profile-";
-const SOURCE_PROFILE_PAGE_SIZE = 100;
+const PUBLISHER_CONFIG_PREFIX = "publisher-config-";
+const PUBLISHER_CONFIG_PAGE_SIZE = 100;
 
 function getAppwriteConfig(): AppwriteConfig {
   const endpoint = process.env.APPWRITE_ENDPOINT?.trim();
@@ -60,31 +56,20 @@ function getAppwriteConfig(): AppwriteConfig {
     throw new Error("APPWRITE_ENDPOINT is invalid.");
   }
 
+  const normalizedEndpoint = endpoint.replace(/\/+$/, "");
+
   const client = new Client()
-    .setEndpoint(endpoint.replace(/\/+$/, ""))
+    .setEndpoint(normalizedEndpoint)
     .setProject(projectId)
     .setKey(apiKey);
 
   return {
-    endpoint: endpoint.replace(/\/+$/, ""),
+    endpoint: normalizedEndpoint,
     projectId,
     bucketId,
     storage: new Storage(client),
   };
 }
-
-function validateSourceId(sourceId: string): string {
-  const normalized = sourceId.trim();
-
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(normalized)) {
-    throw new Error("Invalid news source ID.");
-  }
-
-  return normalized;
-}
-
-
-
 
 function parseDownloadedJson(fileContent: unknown): unknown {
   if (
@@ -92,30 +77,103 @@ function parseDownloadedJson(fileContent: unknown): unknown {
     ArrayBuffer.isView(fileContent) ||
     Buffer.isBuffer(fileContent)
   ) {
-    return JSON.parse(Buffer.from(fileContent as ArrayBuffer).toString("utf8"));
+    return JSON.parse(
+      Buffer.from(fileContent as ArrayBuffer).toString("utf8"),
+    );
   }
 
   if (typeof fileContent === "string") {
     return JSON.parse(fileContent);
   }
 
-  if (
-    typeof fileContent === "object" &&
-    fileContent !== null
-  ) {
-    // node-appwrite may already parse application/json responses.
+  if (typeof fileContent === "object" && fileContent !== null) {
     return fileContent;
   }
 
-  throw new Error("Downloaded source profile has an unsupported format.");
+  throw new Error("Downloaded publisher configuration has an unsupported format.");
 }
 
-function getSourceProfileFilePrefix(sourceId: string): string {
-  return `${SOURCE_PROFILE_PREFIX}${sourceId}-`;
+function validatePublisherConfiguration(
+  value: unknown,
+): PublisherConfiguration {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value)
+  ) {
+    throw new Error("Publisher configuration must be an object.");
+  }
+
+  const result: PublisherConfiguration = {};
+
+  for (const [countryCode, rawSources] of Object.entries(value)) {
+    if (!/^[A-Z]{2}$/.test(countryCode)) {
+      throw new Error(`Invalid country code in publisher configuration: ${countryCode}`);
+    }
+
+    if (!Array.isArray(rawSources)) {
+      throw new Error(`Publishers for ${countryCode} must be an array.`);
+    }
+
+    result[countryCode] = rawSources.map((rawSource, index) => {
+      if (
+        typeof rawSource !== "object" ||
+        rawSource === null ||
+        Array.isArray(rawSource)
+      ) {
+        throw new Error(
+          `Invalid publisher at ${countryCode}[${index}].`,
+        );
+      }
+
+      const source = rawSource as Record<string, unknown>;
+
+      if (
+        source.countryCode !== countryCode ||
+        typeof source.name !== "string" ||
+        !source.name.trim() ||
+        typeof source.website !== "string" ||
+        typeof source.enabled !== "boolean"
+      ) {
+        throw new Error(
+          `Publisher at ${countryCode}[${index}] has invalid fields.`,
+        );
+      }
+
+      let website: URL;
+
+      try {
+        website = new URL(source.website);
+      } catch {
+        throw new Error(
+          `Invalid website for publisher ${source.name}.`,
+        );
+      }
+
+      if (
+        website.protocol !== "https:" ||
+        website.username ||
+        website.password
+      ) {
+        throw new Error(
+          `Publisher ${source.name} must have a valid HTTPS website.`,
+        );
+      }
+
+      return {
+        countryCode,
+        name: source.name.trim(),
+        website: source.website.trim(),
+        enabled: source.enabled,
+      };
+    });
+  }
+
+  return result;
 }
 
-function getProfileTimestamp(fileName: string): number {
-  const match = fileName.match(/-(\d+)\.json$/);
+function getPublisherConfigTimestamp(fileName: string): number {
+  const match = fileName.match(/^publisher-config-(\d+)\.json$/);
 
   if (!match) {
     return 0;
@@ -242,38 +300,24 @@ export function getCommunityReportImageFileId(
 }
 
 /**
- * Saves a validated source profile as a new private JSON file.
- *
- * Previous versions are intentionally retained so a newer profile
- * can never overwrite the last working version.
+ * Saves a new version of the publisher configuration.
+ * Previous versions are retained as backups.
  */
-export async function saveSourceProfile(
-  sourceId: string,
-  profile: SourceProfile,
+export async function savePublisherConfiguration(
+  configuration: PublisherConfiguration,
 ): Promise<{ fileId: string; fileName: string }> {
-  const normalizedSourceId = validateSourceId(sourceId);
-
-  const validatedProfile = validateSourceProfile(
-    profile,
-    normalizedSourceId,
-  );
-
-  if (validatedProfile.status !== "validated") {
-    throw new Error(
-      `Only validated profiles can be saved for source ${normalizedSourceId}.`,
-    );
-  }
+  const validatedConfiguration =
+    validatePublisherConfiguration(configuration);
 
   const config = getAppwriteConfig();
   const timestamp = Date.now();
   const fileId = randomUUID();
-  const fileName =
-    `${getSourceProfileFilePrefix(normalizedSourceId)}` +
-    `${timestamp}.json`;
+  const fileName = `${PUBLISHER_CONFIG_PREFIX}${timestamp}.json`;
 
   const document = {
-    sourceId: normalizedSourceId,
-    profile: validatedProfile,
+    version: 1,
+    updatedAt: new Date(timestamp).toISOString(),
+    configuration: validatedConfiguration,
   };
 
   const buffer = Buffer.from(
@@ -293,87 +337,15 @@ export async function saveSourceProfile(
   };
 }
 
-
-
-
 /**
- * Downloads and validates a source profile using its exact Appwrite file ID.
- *
- * This bypasses listFiles() so storage downloads can be tested independently
- * of file-list queries.
+ * Loads the newest valid publisher configuration.
+ * If a version is damaged, older versions are tried.
  */
-export async function getSourceProfileByFileId(
-  sourceId: string,
-  fileId: string,
-): Promise<SourceProfile> {
-  const normalizedSourceId = validateSourceId(sourceId);
-
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,35}$/.test(fileId)) {
-    throw new Error("Invalid Appwrite source profile file ID.");
-  }
-
+export async function getPublisherConfiguration(): Promise<PublisherConfiguration | null> {
   const config = getAppwriteConfig();
-
-  const fileContent = await config.storage.getFileDownload({
-    bucketId: config.bucketId,
-    fileId,
-  });
-
-let document: unknown;
-
-try {
-  document = parseDownloadedJson(fileContent);
-} catch {
-  throw new Error("Downloaded source profile is not valid JSON.");
-}
-
-  if (
-    typeof document !== "object" ||
-    document === null ||
-    Array.isArray(document)
-  ) {
-    throw new Error(
-      "Downloaded source profile has an invalid document structure.",
-    );
-  }
-
-  const record = document as Record<string, unknown>;
-
-  if (record.sourceId !== normalizedSourceId) {
-    throw new Error(
-      "Downloaded source profile has a mismatched source ID.",
-    );
-  }
-
-  const profile = validateSourceProfile(
-    record.profile,
-    normalizedSourceId,
-  );
-
-  if (profile.status !== "validated") {
-    throw new Error("Downloaded source profile is not validated.");
-  }
-
-  return profile;
-}
-
-
-
-/**
- * Loads the newest valid saved profile for a source.
- *
- * If a newer file is malformed or cannot be downloaded,
- * older versions are tried before returning null.
- */
-export async function getSourceProfile(
-  sourceId: string,
-): Promise<SourceProfile | null> {
-  const normalizedSourceId = validateSourceId(sourceId);
-  const config = getAppwriteConfig();
-  const filePrefix = getSourceProfileFilePrefix(normalizedSourceId);
 
   const matchingFiles: Array<{
-    $id: string;
+    fileId: string;
     name: string;
   }> = [];
 
@@ -383,8 +355,8 @@ export async function getSourceProfile(
     const result = await config.storage.listFiles({
       bucketId: config.bucketId,
       queries: [
-        Query.startsWith("name", filePrefix),
-        Query.limit(SOURCE_PROFILE_PAGE_SIZE),
+        Query.startsWith("name", PUBLISHER_CONFIG_PREFIX),
+        Query.limit(PUBLISHER_CONFIG_PAGE_SIZE),
         Query.offset(offset),
       ],
       total: false,
@@ -393,36 +365,38 @@ export async function getSourceProfile(
     const pageFiles = result.files
       .filter(
         (file) =>
-          file.name.startsWith(filePrefix) &&
+          file.name.startsWith(PUBLISHER_CONFIG_PREFIX) &&
           file.name.endsWith(".json"),
       )
       .map((file) => ({
-        $id: file.$id,
+        fileId: file.$id,
         name: file.name,
       }));
 
     matchingFiles.push(...pageFiles);
 
-    if (result.files.length < SOURCE_PROFILE_PAGE_SIZE) {
+    if (result.files.length < PUBLISHER_CONFIG_PAGE_SIZE) {
       break;
     }
 
-    offset += SOURCE_PROFILE_PAGE_SIZE;
+    offset += PUBLISHER_CONFIG_PAGE_SIZE;
   }
 
   matchingFiles.sort(
     (a, b) =>
-      getProfileTimestamp(b.name) - getProfileTimestamp(a.name),
+      getPublisherConfigTimestamp(b.name) -
+      getPublisherConfigTimestamp(a.name),
   );
 
   for (const file of matchingFiles) {
     try {
       const fileContent = await config.storage.getFileDownload({
         bucketId: config.bucketId,
-        fileId: file.$id,
+        fileId: file.fileId,
       });
 
       const document = parseDownloadedJson(fileContent);
+
       if (
         typeof document !== "object" ||
         document === null ||
@@ -433,20 +407,13 @@ export async function getSourceProfile(
 
       const record = document as Record<string, unknown>;
 
-      if (record.sourceId !== normalizedSourceId) {
-        continue;
-      }
-
-      const profile = validateSourceProfile(
-        record.profile,
-        normalizedSourceId,
+      const configuration = validatePublisherConfiguration(
+        record.configuration,
       );
 
-      if (profile.status === "validated") {
-        return profile;
-      }
+      return configuration;
     } catch {
-      // Ignore this version and try the next older profile.
+      // Try the next older configuration version.
       continue;
     }
   }

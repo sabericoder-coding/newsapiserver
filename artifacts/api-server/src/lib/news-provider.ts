@@ -1,28 +1,10 @@
-import { searchPublisherNews } from "./gapgpt-news-search";
 import { XMLParser } from "fast-xml-parser";
-import { isIP } from "node:net";
+import { getCountryCodeByName } from "./country-directory";
 import {
-  getCountryCodeByName,
   getCountryNewsSources,
   type CountryNewsSource,
-  type SourceProfile,
 } from "../config/source-config";
-import {
-  getSourceProfile,
-  saveSourceProfile,
-} from "./appwrite-storage";
-import { generateAndSaveSourceProfile } from "./source-profile-generator";
-import {
-  discoverSourceEndpoints,
-  discoverHtmlArticleLinks,
-  fetchArticlePage,
-  fetchHtmlPage,
-  fetchNewsFeed,
-  fetchRecursiveNewsSitemap,
-} from "./news-extractor";
-
-
-
+import { searchPublisherNews } from "./source-profile-generator";
 
 export type CountryNewsItem = {
   id: string;
@@ -272,301 +254,6 @@ function extractRssImageUrl(item: RssItem): string | undefined {
   }
 
   return undefined;
-}
-
-
-
-const IMAGE_REQUEST_TIMEOUT_MS = 4_000;
-const MAX_IMAGE_LOOKUPS = 6;
-const MAX_IMAGE_HTML_BYTES = 1024 * 1024;
-const IMAGE_CACHE_TTL_MS = 60 * 60 * 1000;
-
-type ImageCacheEntry = {
-  imageUrl: string | null;
-  cachedAt: number;
-};
-
-const imageCache = new Map<string, ImageCacheEntry>();
-
-function isPrivateIpv4(hostname: string): boolean {
-  const parts = hostname.split(".").map(Number);
-
-  if (
-    parts.length !== 4 ||
-    parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)
-  ) {
-    return false;
-  }
-
-  const [a, b] = parts;
-
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 198 && (b === 18 || b === 19)) ||
-    a >= 224
-  );
-}
-
-function isSafeExternalUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-
-    if (url.protocol !== "https:" && url.protocol !== "http:") {
-      return false;
-    }
-
-    if (url.username || url.password) {
-      return false;
-    }
-
-    const hostname = url.hostname.toLowerCase();
-
-    if (
-      !hostname ||
-      hostname === "localhost" ||
-      hostname.endsWith(".localhost") ||
-      hostname.endsWith(".local") ||
-      hostname === "metadata.google.internal"
-    ) {
-      return false;
-    }
-
-    const ipVersion = isIP(hostname);
-
-    if (ipVersion === 4 && isPrivateIpv4(hostname)) {
-      return false;
-    }
-
-    // Reject IPv6 literals to avoid accidentally accessing
-    // local, loopback, or link-local IPv6 destinations.
-    if (ipVersion === 6) {
-      return false;
-    }
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function extractPublisherImage(
-  html: string,
-  pageUrl: string,
-): string | null {
-  const patterns = [
-    /<meta\b(?=[^>]*\bproperty\s*=\s*["']og:image(?::secure_url)?["'])(?=[^>]*\bcontent\s*=\s*["']([^"']+)["'])[^>]*>/i,
-    /<meta\b(?=[^>]*\bname\s*=\s*["']twitter:image(?::src)?["'])(?=[^>]*\bcontent\s*=\s*["']([^"']+)["'])[^>]*>/i,
-    /<meta\b(?=[^>]*\bproperty\s*=\s*["']og:image(?::secure_url)?["'])(?=[^>]*\bcontent\s*=\s*([^>\s]+))[^>]*>/i,
-  ];
-
-  for (const pattern of patterns) {
-    const match = html.match(pattern);
-    const rawImageUrl = match?.[1]?.replace(/^["']|["']$/g, "");
-
-    if (!rawImageUrl) continue;
-
-    try {
-      const imageUrl = new URL(rawImageUrl, pageUrl).toString();
-
-      if (isSafeExternalUrl(imageUrl)) {
-        return imageUrl;
-      }
-    } catch {
-      // Try the next metadata pattern.
-    }
-  }
-
-  // Also support metadata where content appears before property/name.
-  const metaTags = html.match(/<meta\b[^>]*>/gi) ?? [];
-
-  for (const tag of metaTags) {
-    const property =
-      tag.match(/\b(?:property|name)\s*=\s*["']([^"']+)["']/i)?.[1];
-
-    if (
-      !property ||
-      !/^(og:image(?::secure_url)?|twitter:image(?::src)?)$/i.test(property)
-    ) {
-      continue;
-    }
-
-    const content =
-      tag.match(/\bcontent\s*=\s*["']([^"']+)["']/i)?.[1];
-
-    if (!content) continue;
-
-    try {
-      const imageUrl = new URL(content, pageUrl).toString();
-
-      if (isSafeExternalUrl(imageUrl)) {
-        return imageUrl;
-      }
-    } catch {
-      // Ignore malformed image metadata.
-    }
-  }
-
-  return null;
-}
-
-async function fetchPublisherImage(
-  articleUrl: string,
-): Promise<string | null> {
-  if (!isSafeExternalUrl(articleUrl)) {
-    return null;
-  }
-
-
-
-
-  
-
-  // Google News article pages expose a generic image rather than
-  // the publisher's actual story image. Never use that thumbnail.
-  const articleHostname = new URL(articleUrl).hostname.toLowerCase();
-
-  if (
-    articleHostname === "news.google.com" ||
-    articleHostname.endsWith(".news.google.com")
-  ) {
-    imageCache.set(articleUrl, {
-      imageUrl: null,
-      cachedAt: Date.now(),
-    });
-
-    return null;
-  }
-
-  const cached = imageCache.get(articleUrl);
-
-  if (
-    cached &&
-    Date.now() - cached.cachedAt < IMAGE_CACHE_TTL_MS
-  ) {
-    return cached.imageUrl;
-  }
-
-  let currentUrl = articleUrl;
-
-  try {
-    for (let redirect = 0; redirect <= 5; redirect++) {
-      if (!isSafeExternalUrl(currentUrl)) {
-        return null;
-      }
-
-      const response = await fetch(currentUrl, {
-        redirect: "manual",
-        headers: {
-          Accept: "text/html,application/xhtml+xml",
-          "User-Agent":
-            "Mozilla/5.0 (compatible; CountryPulse/1.0)",
-        },
-        signal: AbortSignal.timeout(IMAGE_REQUEST_TIMEOUT_MS),
-      });
-
-      if (
-        response.status >= 300 &&
-        response.status < 400
-      ) {
-        const location = response.headers.get("location");
-
-        if (!location) return null;
-
-        currentUrl = new URL(location, currentUrl).toString();
-        continue;
-      }
-
-      if (!response.ok) return null;
-
-      const contentType =
-        response.headers.get("content-type")?.toLowerCase() ?? "";
-
-      if (!contentType.includes("text/html")) {
-        return null;
-      }
-
-      const contentLength = Number(
-        response.headers.get("content-length") ?? "0",
-      );
-
-      if (
-        Number.isFinite(contentLength) &&
-        contentLength > MAX_IMAGE_HTML_BYTES
-      ) {
-        return null;
-      }
-
-      const html = await response.text();
-
-      if (html.length > MAX_IMAGE_HTML_BYTES) {
-        return null;
-      }
-
-      const imageUrl = extractPublisherImage(html, currentUrl);
-
-      imageCache.set(articleUrl, {
-        imageUrl,
-        cachedAt: Date.now(),
-      });
-
-      return imageUrl;
-    }
-  } catch {
-    // Image retrieval must never break the news response.
-  }
-
-  imageCache.set(articleUrl, {
-    imageUrl: null,
-    cachedAt: Date.now(),
-  });
-
-  return null;
-}
-
-async function enrichMissingImages(
-  items: CountryNewsItem[],
-): Promise<CountryNewsItem[]> {
-  const result = [...items];
-  let nextIndex = 0;
-
-  async function worker(): Promise<void> {
-    while (true) {
-      const index = nextIndex++;
-
-      if (index >= result.length) {
-        return;
-      }
-
-      const article = result[index];
-
-      // Preserve images already supplied by RSS or Currents.
-      if (article.imageUrl) {
-        continue;
-      }
-
-      result[index] = {
-        ...article,
-        imageUrl: await fetchPublisherImage(article.link),
-      };
-    }
-  }
-
-  const workerCount = Math.min(
-    MAX_IMAGE_LOOKUPS,
-    result.length,
-  );
-
-  await Promise.all(
-    Array.from({ length: workerCount }, () => worker()),
-  );
-
-  return result;
 }
 
 
@@ -993,10 +680,10 @@ async function fetchCurrents(
 async function fetchConfiguredCountrySources(
   country: string,
 ): Promise<CountryNewsItem[]> {
-  const countryCode = getCountryCodeByName(country);
+  const countryCode = await getCountryCodeByName(country);
   if (!countryCode) return [];
 
-  const sources = getCountryNewsSources(countryCode);
+  const sources = await getCountryNewsSources(countryCode);
   const collected: CountryNewsItem[] = [];
 
   for (const source of sources) {
@@ -1080,7 +767,7 @@ async function refreshNews(
   const selectedItems = rankedItems.slice(0, getMaxResults());
 
   // 7. Retrieve missing article images.
-  const items = await enrichMissingImages(selectedItems);
+  const items = selectedItems;
 
   if (items.length === 0) {
     throw new Error(
@@ -1185,4 +872,3 @@ export async function refreshCountryNews(
 
   return items;
 }
-

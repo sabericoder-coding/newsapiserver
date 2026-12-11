@@ -1,550 +1,177 @@
 import countriesConfigJson from "./news-sources/countries.json";
-import defaultConfigJson from "./news-sources/default.json";
-
-export type ExtractionConfig = {
-  method: "auto";
-  allowRssDiscovery: boolean;
-  allowSitemapDiscovery: boolean;
-  allowHtmlDiscovery: boolean;
-  allowJsonLd: boolean;
-  allowLlmFallback: boolean;
-};
-
-export type FieldExtractionRules = {
-  css: string[];
-  meta: string[];
-  jsonLd: string[];
-};
-
-export type SourceExtractionRules = {
-  articleList: {
-    linkSelectors: string[];
-    paginationSelectors: string[];
-    excludeUrlContains: string[];
-    maxPages: number;
-  };
-  article: {
-    title: FieldExtractionRules;
-    publishedAt: FieldExtractionRules;
-    image: FieldExtractionRules;
-    author: FieldExtractionRules;
-    content: FieldExtractionRules;
-  };
-};
-
-export type SourceProfileStatus =
-  | "not_configured"
-  | "validated"
-  | "needs_revalidation";
-
-export type SourceProfile = {
-  status: SourceProfileStatus;
-  version: 1;
-  generatedBy: string | null;
-  generatedAt: string | null;
-  validatedAt: string | null;
-  rules: SourceExtractionRules | null;
-};
+import { getPublisherConfiguration, savePublisherConfiguration } from "../lib/appwrite-storage";
 
 export type CountryNewsSource = {
-  id: string;
+  countryCode: string;
   name: string;
   website: string;
   enabled: boolean;
-  priority: number;
-  extraction: ExtractionConfig;
-  profile: SourceProfile;
 };
 
-export type DefaultNewsSource = {
-  id: string;
-  name: string;
-  url: string;
-  enabled: boolean;
-};
+export type PublisherConfiguration = Record<
+  string,
+  CountryNewsSource[]
+>;
 
-type CountrySourceConfig = {
-  countryCode: string;
-  countryName: string;
-  sources: CountryNewsSource[];
-};
-
-type DefaultSourceConfig = {
-  sources: DefaultNewsSource[];
-};
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function requireString(value: unknown, field: string): string {
-  if (typeof value !== "string" || !value.trim()) {
-    throw new Error(
-      `Invalid news source configuration: ${field} must be a non-empty string.`,
-    );
-  }
-
-  return value.trim();
-}
-
-function requireBoolean(value: unknown, field: string): boolean {
-  if (typeof value !== "boolean") {
-    throw new Error(
-      `Invalid news source configuration: ${field} must be a boolean.`,
-    );
-  }
-
-  return value;
-}
-
-function requireStringArray(value: unknown, field: string): string[] {
-  if (!Array.isArray(value)) {
-    throw new Error(
-      `Invalid news source configuration: ${field} must be an array.`,
-    );
-  }
-
-  return value.map((entry, index) =>
-    requireString(entry, `${field}[${index}]`),
+function isRecord(
+  value: unknown,
+): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
   );
 }
 
-function requireSelectorArray(value: unknown, field: string): string[] {
-  const selectors = requireStringArray(value, field);
-  if (selectors.length > 20) throw new Error("Invalid source profile: " + field + " has too many selectors.");
-  for (const [index, selector] of selectors.entries()) {
-    const normalized = selector.trim().toLowerCase();
-    if (!normalized || selector.length > 200 || ["*", "html", "body", ":root"].includes(normalized)) {
-      throw new Error("Invalid source profile: " + field + "[" + index + "] is not acceptable.");
-    }
-  }
-  return selectors;
-}
-
-function validateTimestamp(value: unknown, field: string): string {
-  const timestamp = requireString(value, field);
-
-  if (
-    !/^\d{4}-\d{2}-\d{2}T/.test(timestamp) ||
-    Number.isNaN(Date.parse(timestamp))
-  ) {
-    throw new Error(
-      `Invalid news source configuration: ${field} must be a valid ISO timestamp.`,
-    );
+function validateWebsite(value: unknown, sourceName: string): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(`Invalid website for publisher ${sourceName}.`);
   }
 
-  return timestamp;
-}
-
-function validateHttpsUrl(value: unknown, field: string): string {
-  const rawUrl = requireString(value, field);
-
-  let parsed: URL;
+  let url: URL;
 
   try {
-    parsed = new URL(rawUrl);
+    url = new URL(value.trim());
   } catch {
-    throw new Error(
-      `Invalid news source configuration: ${field} is not a valid URL.`,
-    );
+    throw new Error(`Invalid website URL for publisher ${sourceName}.`);
   }
 
   if (
-    parsed.protocol !== "https:" ||
-    !parsed.hostname ||
-    parsed.username ||
-    parsed.password
+    url.protocol !== "https:" ||
+    !url.hostname ||
+    url.username ||
+    url.password
   ) {
     throw new Error(
-      `Invalid news source configuration: ${field} must be a valid HTTPS URL without credentials.`,
+      `Publisher ${sourceName} must have a valid HTTPS website.`,
     );
   }
 
-  return parsed.toString();
+  return url.toString();
 }
 
-function validateFieldRules(
+export function validatePublisherConfiguration(
   value: unknown,
-  field: string,
-): FieldExtractionRules {
+): PublisherConfiguration {
   if (!isRecord(value)) {
-    throw new Error(
-      `Invalid news source configuration: ${field} must be an object.`,
-    );
+    throw new Error("Invalid publisher configuration.");
   }
 
-  return {
-    css: requireSelectorArray(value.css, field + ".css"),
-    meta: requireSelectorArray(value.meta, field + ".meta"),
-    jsonLd: requireSelectorArray(value.jsonLd, field + ".jsonLd"),
-  };
-}
+  const result: PublisherConfiguration = {};
 
-function validateExtractionRules(value: unknown): SourceExtractionRules {
-  if (
-    !isRecord(value) ||
-    !isRecord(value.articleList) ||
-    !isRecord(value.article)
-  ) {
-    throw new Error(
-      "Invalid news source configuration: profile.rules must contain articleList and article objects.",
-    );
-  }
-
-  const articleList = value.articleList;
-  const article = value.article;
-
-  if (
-    typeof articleList.maxPages !== "number" ||
-    !Number.isInteger(articleList.maxPages) ||
-    articleList.maxPages < 1 ||
-    articleList.maxPages > 20
-  ) {
-    throw new Error(
-      "Invalid news source configuration: profile.rules.articleList.maxPages must be an integer from 1 to 20.",
-    );
-  }
-
-  return {
-    articleList: {
-      linkSelectors: requireSelectorArray(
-        articleList.linkSelectors,
-        "profile.rules.articleList.linkSelectors",
-      ),
-      paginationSelectors: requireSelectorArray(
-        articleList.paginationSelectors,
-        "profile.rules.articleList.paginationSelectors",
-      ),
-      excludeUrlContains: requireStringArray(
-        articleList.excludeUrlContains,
-        "profile.rules.articleList.excludeUrlContains",
-      ),
-      maxPages: articleList.maxPages,
-    },
-    article: {
-      title: validateFieldRules(article.title, "profile.rules.article.title"),
-      publishedAt: validateFieldRules(
-        article.publishedAt,
-        "profile.rules.article.publishedAt",
-      ),
-      image: validateFieldRules(article.image, "profile.rules.article.image"),
-      author: validateFieldRules(article.author, "profile.rules.article.author"),
-      content: validateFieldRules(
-        article.content,
-        "profile.rules.article.content",
-      ),
-    },
-  };
-}
-
-export function validateSourceProfile(value: unknown, sourceId: string): SourceProfile {
-  if (!isRecord(value)) {
-    throw new Error(`Invalid profile for source ${sourceId}.`);
-  }
-
-  const status = value.status;
-
-  if (
-    status !== "not_configured" &&
-    status !== "validated" &&
-    status !== "needs_revalidation"
-  ) {
-    throw new Error(`Invalid profile status for source ${sourceId}.`);
-  }
-
-  if (value.version !== 1) {
-    throw new Error(`Unsupported profile version for source ${sourceId}.`);
-  }
-
-  const generatedBy =
-    value.generatedBy === null
-      ? null
-      : requireString(value.generatedBy, `${sourceId}.profile.generatedBy`);
-
-  const generatedAt =
-    value.generatedAt === null
-      ? null
-      : validateTimestamp(
-          value.generatedAt,
-          `${sourceId}.profile.generatedAt`,
-        );
-
-  const validatedAt =
-    value.validatedAt === null
-      ? null
-      : validateTimestamp(
-          value.validatedAt,
-          `${sourceId}.profile.validatedAt`,
-        );
-
-  const rules =
-    value.rules === null ? null : validateExtractionRules(value.rules);
-
-  if (status === "not_configured") {
-    if (
-      generatedBy !== null ||
-      generatedAt !== null ||
-      validatedAt !== null ||
-      rules !== null
-    ) {
-      throw new Error(
-        `Unconfigured profile for source ${sourceId} must not contain generated rules or timestamps.`,
-      );
-    }
-  } else {
-    if (generatedBy === null || generatedAt === null || rules === null) {
-      throw new Error(
-        `Configured profile for source ${sourceId} must contain its generator, generation timestamp, and rules.`,
-      );
+  for (const [countryCode, entries] of Object.entries(value)) {
+    if (!/^[A-Z]{2}$/.test(countryCode)) {
+      throw new Error(`Invalid country code: ${countryCode}.`);
     }
 
-    if (status === "validated" && validatedAt === null) {
-      throw new Error(
-        `Validated profile for source ${sourceId} must contain validatedAt.`,
-      );
+    if (!Array.isArray(entries)) {
+      throw new Error(`Invalid publishers for ${countryCode}.`);
     }
 
-    if (
-      status === "validated" &&
-      (rules.articleList.linkSelectors.length === 0 ||
-        rules.article.title.css.length +
-          rules.article.title.meta.length +
-          rules.article.title.jsonLd.length ===
-          0)
-    ) {
-      throw new Error(
-        `Validated profile for source ${sourceId} must define article link and title rules.`,
-      );
-    }
-  }
-
-  return {
-    status,
-    version: 1,
-    generatedBy,
-    generatedAt,
-    validatedAt,
-    rules,
-  };
-}
-
-function validateCountryConfig(
-  value: unknown,
-  expectedCode: string,
-): CountrySourceConfig {
-  if (!isRecord(value)) {
-    throw new Error(`Invalid configuration for country ${expectedCode}.`);
-  }
-
-  const countryCode = requireString(value.countryCode, "countryCode");
-
-  if (countryCode !== expectedCode) {
-    throw new Error(
-      `Country configuration code mismatch: expected ${expectedCode}.`,
-    );
-  }
-
-  if (!/^[A-Z]{2}$/.test(countryCode)) {
-    throw new Error(`Invalid ISO country code: ${countryCode}.`);
-  }
-
-  const countryName = requireString(value.countryName, "countryName");
-
-  if (!Array.isArray(value.sources)) {
-    throw new Error(`Sources must be an array for ${countryCode}.`);
-  }
-
-  const ids = new Set<string>();
-
-  const sources = value.sources.map((entry, index): CountryNewsSource => {
-    if (!isRecord(entry) || !isRecord(entry.extraction)) {
-      throw new Error(`Invalid source at index ${index} for ${countryCode}.`);
-    }
-
-    const id = requireString(entry.id, `sources[${index}].id`);
-
-    if (ids.has(id)) {
-      throw new Error(`Duplicate source ID ${id} in ${countryCode}.`);
-    }
-
-    ids.add(id);
-
-    if (
-      typeof entry.priority !== "number" ||
-      !Number.isInteger(entry.priority) ||
-      entry.priority < 1
-    ) {
-      throw new Error(`Invalid priority for source ${id}.`);
-    }
-
-    const extraction = entry.extraction;
-
-    if (extraction.method !== "auto") {
-      throw new Error(`Unsupported extraction method for source ${id}.`);
-    }
-
-    return {
-      id,
-      name: requireString(entry.name, `sources[${index}].name`),
-      website: validateHttpsUrl(
-        entry.website,
-        `sources[${index}].website`,
-      ),
-      enabled: requireBoolean(entry.enabled, `${id}.enabled`),
-      priority: entry.priority,
-      extraction: {
-        method: "auto",
-        allowRssDiscovery: requireBoolean(
-          extraction.allowRssDiscovery,
-          `${id}.allowRssDiscovery`,
-        ),
-        allowSitemapDiscovery: requireBoolean(
-          extraction.allowSitemapDiscovery,
-          `${id}.allowSitemapDiscovery`,
-        ),
-        allowHtmlDiscovery: requireBoolean(
-          extraction.allowHtmlDiscovery,
-          `${id}.allowHtmlDiscovery`,
-        ),
-        allowJsonLd: requireBoolean(
-          extraction.allowJsonLd,
-          `${id}.allowJsonLd`,
-        ),
-        allowLlmFallback: requireBoolean(
-          extraction.allowLlmFallback,
-          `${id}.allowLlmFallback`,
-        ),
-      },
-      profile: validateSourceProfile(entry.profile, id),
-    };
-  });
-
-  return {
-    countryCode,
-    countryName,
-    sources,
-  };
-}
-
-function validateCountriesConfig(
-  value: unknown,
-): Map<string, CountrySourceConfig> {
-  if (!isRecord(value)) {
-    throw new Error("Invalid countries news source registry.");
-  }
-
-  const countries = new Map<string, CountrySourceConfig>();
-  const globalSourceIds = new Set<string>();
-
-  for (const [code, entry] of Object.entries(value)) {
-    if (!/^[A-Z]{2}$/.test(code)) {
-      throw new Error(`Invalid country registry key: ${code}.`);
-    }
-
-    const config = validateCountryConfig(entry, code);
-
-    for (const source of config.sources) {
-      if (globalSourceIds.has(source.id)) {
-        throw new Error(`Duplicate source ID across countries: ${source.id}.`);
+    result[countryCode] = entries.map((entry) => {
+      if (!isRecord(entry)) {
+        throw new Error(`Invalid publisher in ${countryCode}.`);
       }
 
-      globalSourceIds.add(source.id);
-    }
+      if (entry.countryCode !== countryCode) {
+        throw new Error(
+          `Publisher country code mismatch in ${countryCode}.`,
+        );
+      }
 
-    countries.set(code, config);
+      if (typeof entry.name !== "string" || !entry.name.trim()) {
+        throw new Error(`Publisher name is required in ${countryCode}.`);
+      }
+
+      if (typeof entry.enabled !== "boolean") {
+        throw new Error(
+          `Publisher enabled status must be boolean in ${countryCode}.`,
+        );
+      }
+
+      return {
+        countryCode,
+        name: entry.name.trim(),
+        website: validateWebsite(entry.website, entry.name),
+        enabled: entry.enabled,
+      };
+    });
   }
 
-  return countries;
+  return result;
 }
 
-function validateDefaultConfig(value: unknown): DefaultSourceConfig {
-  if (!isRecord(value) || !Array.isArray(value.sources)) {
-    throw new Error("Invalid default news source configuration.");
+const defaultPublisherConfiguration =
+  validatePublisherConfiguration(countriesConfigJson);
+
+const PUBLISHER_CONFIGURATION_CACHE_TTL_MS = 60 * 1000;
+let publisherConfigurationCache: PublisherConfiguration | null = null;
+let publisherConfigurationCacheExpiresAt = 0;
+let publisherConfigurationLoad: Promise<PublisherConfiguration> | null = null;
+
+async function loadPublisherConfiguration(): Promise<PublisherConfiguration> {
+  if (publisherConfigurationCache && Date.now() < publisherConfigurationCacheExpiresAt) {
+    return publisherConfigurationCache;
   }
 
-  const ids = new Set<string>();
+  if (publisherConfigurationLoad) {
+    return publisherConfigurationLoad;
+  }
 
-  const sources = value.sources.map((entry, index): DefaultNewsSource => {
-    if (!isRecord(entry)) {
-      throw new Error(`Invalid default source at index ${index}.`);
+  const load = (async (): Promise<PublisherConfiguration> => {
+    try {
+      const saved = await getPublisherConfiguration();
+      const configuration = saved ?? getDefaultPublisherConfiguration();
+
+      if (!saved) {
+        try {
+          await savePublisherConfiguration(configuration);
+          console.log("[news] Initial publisher configuration saved to Appwrite Storage.");
+        } catch (error) {
+          console.warn("[news] Could not save initial publisher configuration to Appwrite Storage:", error instanceof Error ? error.message : error);
+        }
+      }
+
+      publisherConfigurationCache = configuration;
+      publisherConfigurationCacheExpiresAt = Date.now() + PUBLISHER_CONFIGURATION_CACHE_TTL_MS;
+      return configuration;
+    } catch (error) {
+      console.warn("[news] Could not load publisher configuration from Appwrite Storage; using countries.json:", error instanceof Error ? error.message : error);
+      const configuration = getDefaultPublisherConfiguration();
+      publisherConfigurationCache = configuration;
+      publisherConfigurationCacheExpiresAt = Date.now() + PUBLISHER_CONFIGURATION_CACHE_TTL_MS;
+      return configuration;
+    } finally {
+      publisherConfigurationLoad = null;
     }
+  })();
 
-    const id = requireString(entry.id, `default.sources[${index}].id`);
-
-    if (ids.has(id)) {
-      throw new Error(`Duplicate default source ID: ${id}.`);
-    }
-
-    ids.add(id);
-
-    return {
-      id,
-      name: requireString(entry.name, `default.sources[${index}].name`),
-      url: validateHttpsUrl(
-        entry.url,
-        `default.sources[${index}].url`,
-      ),
-      enabled: requireBoolean(entry.enabled, `${id}.enabled`),
-    };
-  });
-
-  return { sources };
+  publisherConfigurationLoad = load;
+  return load;
 }
 
-const countryConfigs = validateCountriesConfig(countriesConfigJson);
-const defaultConfig = validateDefaultConfig(defaultConfigJson);
+export function getDefaultPublisherConfiguration(): PublisherConfiguration {
+  return Object.fromEntries(
+    Object.entries(defaultPublisherConfiguration).map(
+      ([countryCode, sources]) => [
+        countryCode,
+        sources.map((source) => ({ ...source })),
+      ],
+    ),
+  );
+}
 
-export function getCountryNewsSources(
+export async function getCountryNewsSources(
   countryCode: string,
-): CountryNewsSource[] {
+): Promise<CountryNewsSource[]> {
+  const configuration = await loadPublisherConfiguration();
   const normalizedCode = countryCode.trim().toUpperCase();
-  const config = countryConfigs.get(normalizedCode);
 
-  if (!config) {
-    return [];
-  }
-
-  return config.sources
+  return (configuration[normalizedCode] ?? [])
     .filter((source) => source.enabled)
-    .sort((a, b) => a.priority - b.priority);
-}
-
-export function getDefaultNewsSources(): DefaultNewsSource[] {
-  return defaultConfig.sources.filter((source) => source.enabled);
+    .map((source) => ({ ...source }));
 }
 
 export function getConfiguredCountryCodes(): string[] {
-  return [...countryConfigs.keys()];
-}
-
-export function getConfiguredCountryNames(): string[] {
-  return [...countryConfigs.values()].map((country) => country.countryName);
-}
-
-
-
-
-
-
-
-export function getCountryCodeByName(countryName: string): string | null {
-  const normalizedName = countryName.trim().toLowerCase();
-
-  if (!normalizedName) {
-    return null;
-  }
-
-  const normalizedCode = countryName.trim().toUpperCase();
-
-  if (countryConfigs.has(normalizedCode)) {
-    return normalizedCode;
-  }
-
-  for (const [countryCode, country] of countryConfigs) {
-    if (country.countryName.trim().toLowerCase() === normalizedName) {
-      return countryCode;
-    }
-  }
-
-  return null;
+  return Object.keys(defaultPublisherConfiguration);
 }
