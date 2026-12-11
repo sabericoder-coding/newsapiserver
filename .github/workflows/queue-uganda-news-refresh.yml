@@ -1,0 +1,66 @@
+name: Queue Uganda News Refresh
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  queue-uganda:
+    runs-on: ubuntu-latest
+    container:
+      image: postgres:18
+    timeout-minutes: 5
+
+    steps:
+      - name: Queue Uganda for news refresh
+        env:
+          DB_URL: ${{ secrets.RENDER_DATABASE_URL }}
+          PGSSLMODE: require
+        run: |
+          set -euo pipefail
+
+          if [ -z "$DB_URL" ]; then
+            echo "Missing RENDER_DATABASE_URL secret"
+            exit 1
+          fi
+
+          echo "Queueing Uganda (UG) for refresh..."
+
+          UPDATED_COUNTRY="$(psql "$DB_URL" -X -v ON_ERROR_STOP=1 -Atc "
+            UPDATE public.country_news_cache
+            SET
+              next_refresh_at = NOW() - INTERVAL '1 day',
+              last_error = NULL,
+              updated_at = NOW()
+            WHERE country_code = 'UG'
+              AND (
+                refresh_locked_until IS NULL
+                OR refresh_locked_until <= NOW()
+              )
+            RETURNING country_code;
+          ")"
+
+          if [ "$UPDATED_COUNTRY" != "UG" ]; then
+            echo "Could not queue Uganda."
+            echo "The UG row may be missing or currently locked."
+            exit 1
+          fi
+
+          echo "Uganda successfully queued."
+
+          echo
+          echo "=== Uganda cache status ==="
+
+          psql "$DB_URL" -X -v ON_ERROR_STOP=1 -P pager=off -c "
+            SELECT
+              country_code,
+              country_name,
+              jsonb_array_length(articles) AS cached_article_count,
+              fetched_at,
+              next_refresh_at,
+              refresh_locked_until
+            FROM public.country_news_cache
+            WHERE country_code = 'UG';
+          "
