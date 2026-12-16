@@ -1,3 +1,4 @@
+
 export type CountryDirectoryEntry = {
   code: string;
   name: string;
@@ -11,14 +12,71 @@ export type CountryDirectoryEntry = {
 const COUNTRIES_URL =
   "https://api.first.org/data/v1/countries?limit=1000";
 
+const POPULATION_URL =
+  "https://api.worldbank.org/v2/country/all/indicator/SP.POP.TOTL?format=json&mrnev=1&per_page=1000";
+
 let directoryPromise: Promise<CountryDirectoryEntry[]> | null = null;
 
+type WorldBankPopulation = {
+  country?: { id?: string };
+  value?: number | null;
+};
+
+async function fetchPopulationByCountry(): Promise<Map<string, number>> {
+  const response = await fetch(POPULATION_URL);
+
+  if (!response.ok) {
+    throw new Error(
+      `World Bank population request failed with status ${response.status}.`,
+    );
+  }
+
+  const payload = (await response.json()) as [
+    unknown,
+    WorldBankPopulation[] | null,
+  ];
+
+  const populations = new Map<string, number>();
+
+  for (const item of payload[1] ?? []) {
+    const code = item.country?.id?.toUpperCase();
+    const population = item.value;
+
+    if (
+      code &&
+      typeof population === "number" &&
+      Number.isFinite(population) &&
+      population > 0
+    ) {
+      populations.set(code, population);
+    }
+  }
+
+  return populations;
+}
+
 async function fetchCountryDirectory(): Promise<CountryDirectoryEntry[]> {
-  const response = await fetch(COUNTRIES_URL);
+  const [response, populationResult] = await Promise.all([
+    fetch(COUNTRIES_URL),
+    fetchPopulationByCountry().then(
+      (populations) => ({ populations, error: null as unknown }),
+      (error: unknown) => ({
+        populations: new Map<string, number>(),
+        error,
+      }),
+    ),
+  ]);
 
   if (!response.ok) {
     throw new Error(
       `Country directory request failed with status ${response.status}.`,
+    );
+  }
+
+  if (populationResult.error) {
+    console.warn(
+      "[countries] World Bank population data unavailable:",
+      populationResult.error,
     );
   }
 
@@ -34,15 +92,20 @@ async function fetchCountryDirectory(): Promise<CountryDirectoryEntry[]> {
 
   return Object.entries(payload.data ?? {})
     .filter(([, country]) => country.country)
-    .map(([code, country]) => ({
-      code: code.toUpperCase(),
-      name: country.country ?? "",
-      officialName: country.country ?? "",
-      region: country.region ?? "World",
-      subregion: "",
-      flagUrl: `https://flagcdn.com/w80/${code.toLowerCase()}.png`,
-      population: 0,
-    }))
+    .map(([code, country]) => {
+      const normalizedCode = code.toUpperCase();
+
+      return {
+        code: normalizedCode,
+        name: country.country ?? "",
+        officialName: country.country ?? "",
+        region: country.region ?? "World",
+        subregion: "",
+        flagUrl: `https://flagcdn.com/w80/${code.toLowerCase()}.png`,
+        population:
+          populationResult.populations.get(normalizedCode) ?? 0,
+      };
+    })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
