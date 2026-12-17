@@ -22,8 +22,11 @@ type WorldBankPopulation = {
   value?: number | null;
 };
 
+
 async function fetchPopulationByCountry(): Promise<Map<string, number>> {
   const response = await fetch(POPULATION_URL);
+
+  console.log(`[countries] World Bank HTTP status: ${response.status}`);
 
   if (!response.ok) {
     throw new Error(
@@ -35,6 +38,10 @@ async function fetchPopulationByCountry(): Promise<Map<string, number>> {
     unknown,
     WorldBankPopulation[] | null,
   ];
+
+  console.log(
+    `[countries] World Bank records received: ${payload[1]?.length ?? 0}`,
+  );
 
   const populations = new Map<string, number>();
 
@@ -52,8 +59,13 @@ async function fetchPopulationByCountry(): Promise<Map<string, number>> {
     }
   }
 
+  console.log(
+    `[countries] Population entries: ${populations.size}; AF=${populations.get("AF") ?? 0}; AL=${populations.get("AL") ?? 0}; GB=${populations.get("GB") ?? 0}; US=${populations.get("US") ?? 0}`,
+  );
+
   return populations;
 }
+
 
 async function fetchCountryDirectory(): Promise<CountryDirectoryEntry[]> {
   const [response, populationResult] = await Promise.all([
